@@ -9,6 +9,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 from typing import Optional
 
+from . import adb
 from .approval import PlanApprovalError, create_approved_plan
 from .cache import default_cache_path
 from .comparator import DEFAULT_WORKERS
@@ -92,6 +93,7 @@ class DisaSyncApp:
         self.var_use_cache = tk.BooleanVar(value=True)
         self.var_move = tk.StringVar()
         self._move_key = "smart"
+        self.var_media = tk.BooleanVar(value=False)
         self.var_workers = tk.StringVar(value=str(DEFAULT_WORKERS))
         self.var_tolerance = tk.StringVar(value="")
         self.var_threshold = tk.StringVar(value=str(DEFAULT_MASS_CHANGE_THRESHOLD))
@@ -168,13 +170,14 @@ class DisaSyncApp:
         ttk.Label(cfg_frame, text="대상 저장소:").grid(row=1, column=0, sticky=tk.W, pady=2)
         ttk.Entry(cfg_frame, textvariable=self.var_target).grid(row=1, column=1, sticky=tk.EW, padx=6, pady=2)
         ttk.Button(cfg_frame, text="찾아보기", command=lambda: self._browse_dir(self.var_target)).grid(row=1, column=2, pady=2)
+        ttk.Button(cfg_frame, text="휴대폰 연결", command=self._connect_phone_ui).grid(row=1, column=3, padx=(4, 0), pady=2)
 
         ttk.Label(cfg_frame, text="관리 영역(선택):").grid(row=2, column=0, sticky=tk.W, pady=2)
         ttk.Entry(cfg_frame, textvariable=self.var_mgmt_root).grid(row=2, column=1, sticky=tk.EW, padx=6, pady=2)
         ttk.Button(cfg_frame, text="대상 등록", command=self._register_target_ui).grid(row=2, column=2, pady=2)
 
         method = ttk.Frame(cfg_frame)
-        method.grid(row=3, column=0, columnspan=3, sticky=tk.EW, pady=(6, 2))
+        method.grid(row=3, column=0, columnspan=4, sticky=tk.EW, pady=(6, 2))
         ttk.Label(method, text="비교 방식:").pack(side=tk.LEFT)
         for key, label in METHOD_LABELS.items():
             ttk.Radiobutton(
@@ -183,19 +186,21 @@ class DisaSyncApp:
         ttk.Label(method, textvariable=self.var_method_hint).pack(side=tk.LEFT, padx=(8, 0))
 
         speed = ttk.Frame(cfg_frame)
-        speed.grid(row=4, column=0, columnspan=3, sticky=tk.EW, pady=2)
+        speed.grid(row=4, column=0, columnspan=4, sticky=tk.EW, pady=2)
         ttk.Label(speed, text="이동 찾기:").pack(side=tk.LEFT)
         self.cmb_move = ttk.Combobox(speed, textvariable=self.var_move, state="readonly", width=16)
         self.cmb_move.pack(side=tk.LEFT, padx=(4, 12))
         self.cmb_move.bind("<<ComboboxSelected>>", lambda _e: self._on_move_selected())
         ttk.Label(speed, text="동시 읽기 수:").pack(side=tk.LEFT)
         ttk.Spinbox(speed, from_=1, to=8, textvariable=self.var_workers, width=4).pack(side=tk.LEFT, padx=(4, 4))
-        ttk.Label(speed, text="(외장 HDD는 1, 네트워크는 4)").pack(side=tk.LEFT, padx=(0, 16))
+        ttk.Label(speed, text="(HDD는 1)").pack(side=tk.LEFT, padx=(0, 16))
         self.chk_cache = ttk.Checkbutton(speed, text="해시 캐시 사용", variable=self.var_use_cache)
         self.chk_cache.pack(side=tk.LEFT)
+        self.chk_media = ttk.Checkbutton(speed, text="사진·영상은 크기만 비교", variable=self.var_media)
+        self.chk_media.pack(side=tk.LEFT, padx=(12, 0))
 
         opts = ttk.Frame(cfg_frame)
-        opts.grid(row=5, column=0, columnspan=3, sticky=tk.EW, pady=2)
+        opts.grid(row=5, column=0, columnspan=4, sticky=tk.EW, pady=2)
         ttk.Label(opts, text="제외 폴더:").pack(side=tk.LEFT)
         ttk.Entry(opts, textvariable=self.var_excl_dirs, width=18).pack(side=tk.LEFT, padx=(4, 10))
         ttk.Label(opts, text="제외 확장자:").pack(side=tk.LEFT)
@@ -231,7 +236,7 @@ class DisaSyncApp:
         table_frame.pack(fill=tk.BOTH, expand=True)
 
         cols = ("sel", "status", "path", "size", "basis", "reason")
-        self.tree_plan = ttk.Treeview(table_frame, columns=cols, show="headings", selectmode="browse")
+        self.tree_plan = ttk.Treeview(table_frame, columns=cols, show="headings", selectmode="browse", height=6)
         self.tree_plan.heading("sel", text="선택")
         self.tree_plan.heading("status", text="상태")
         self.tree_plan.heading("path", text="상대 경로")
@@ -407,6 +412,8 @@ class DisaSyncApp:
         self.var_method_hint.set(METHOD_HINTS[method])
         # 원격은 기록이 필요하고, 정밀은 확인 결과를 기록해야 하므로 빠른 비교에서만 끌 수 있다.
         self.chk_cache.configure(state=tk.NORMAL if method == "fast" else tk.DISABLED)
+        if hasattr(self, "chk_media"):
+            self.chk_media.configure(state=tk.DISABLED if method == "accurate" else tk.NORMAL)
 
     def _on_move_selected(self) -> None:
         labels = move_labels(self.var_method.get())
@@ -463,6 +470,7 @@ class DisaSyncApp:
         self.var_excl_exts.set(", ".join(prof.excluded_extensions))
         self.var_use_cache.set(prof.use_cache)
         self._move_key = prof.move_detection
+        self.var_media.set(prof.media_by_size)
         self._apply_method()
         self.var_workers.set(str(prof.workers))
         self.var_tolerance.set("" if prof.mtime_tolerance_override_ns is None else str(prof.mtime_tolerance_override_ns))
@@ -485,6 +493,7 @@ class DisaSyncApp:
                 excluded_extensions=parse_csv_patterns(self.var_excl_exts.get()),
                 use_cache=self.var_use_cache.get(),
                 move_detection=self._move_key,
+                media_by_size=self.var_media.get(),
                 workers=self._parse_workers(),
                 remote_mode=self.var_method.get() == "remote",
                 mtime_tolerance_override_ns=self._parse_tolerance_ns(),
@@ -507,6 +516,120 @@ class DisaSyncApp:
             self.var_profile.set("")
             self._refresh_profile_list()
             self.var_status.set(f"프로필 삭제됨: {name}")
+
+    # ------------------------------------------------------------------
+    # Phone (ADB)
+    # ------------------------------------------------------------------
+
+    def _connect_phone_ui(self) -> None:
+        """USB 는 버튼 한 번. 휴대폰이 안 보일 때만 무선을 묻는다."""
+        if self._worker_running:
+            return
+        if not adb.has_adb():
+            self._offer_adb_download()
+            return
+        try:
+            adb.select_device()
+        except adb.AdbError as exc:
+            if not messagebox.askyesno(
+                "휴대폰 연결",
+                f"{exc}\n\nUSB: 케이블을 꽂고 휴대폰의 'USB 디버깅'을 켠 뒤 다시 누르세요.\n\n"
+                "대신 무선으로 연결할까요?",
+            ):
+                return
+            if not self._connect_wireless():
+                return
+        self._choose_phone_folder()
+
+    def _connect_wireless(self) -> bool:
+        try:
+            if messagebox.askyesno("페어링", "이 PC와 처음 무선 연결하나요? (페어링 필요)"):
+                address = simpledialog.askstring("페어링 1/2", "'페어링 코드로 기기 페어링' 화면의 IP 주소:포트")
+                code = address and simpledialog.askstring("페어링 2/2", "6자리 페어링 코드")
+                if not code:
+                    return False
+                adb.pair(address, code)
+            address = simpledialog.askstring("무선 연결", "'무선 디버깅' 첫 화면의 IP 주소:포트 (페어링 포트와 다름)")
+            if not address:
+                return False
+            adb.connect(address)
+            adb.select_device()
+        except adb.AdbError as exc:
+            messagebox.showerror("휴대폰 연결 실패", str(exc))
+            return False
+        return True
+
+    def _offer_adb_download(self) -> None:
+        if not messagebox.askyesno(
+            "adb 내려받기",
+            "휴대폰 연결에 필요한 adb가 없습니다.\n"
+            "Google 공식 Android Platform-Tools(약 8MB)를 프로그램 폴더에 내려받을까요?\n\n"
+            "계속하면 Android SDK 사용 약관에 동의하는 것으로 봅니다.",
+        ):
+            return
+        self._set_busy(True)
+        self.btn_cancel.configure(state=tk.DISABLED)
+        self.var_status.set("adb 내려받는 중...")
+
+        def _worker() -> None:
+            try:
+                adb.download_platform_tools()
+                self._events.put(("adb_ready", None))
+            except Exception as exc:
+                self._events.put(("error", str(exc)))
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _choose_phone_folder(self) -> None:
+        """휴대폰 폴더를 눌러 가며 고른다 (직접 입력하지 않아도 된다)."""
+        win = tk.Toplevel(self.root)
+        win.title("휴대폰 폴더 선택")
+        win.geometry("420x460")
+        current = tk.StringVar(value="/sdcard")
+        ttk.Label(win, textvariable=current, padding=6).pack(fill=tk.X)
+        buttons = ttk.Frame(win, padding=6)
+        buttons.pack(fill=tk.X, side=tk.BOTTOM)
+        box = tk.Listbox(win)
+        box.pack(fill=tk.BOTH, expand=True, padx=6)
+
+        def _show(path: str) -> None:
+            try:
+                entries = adb.AdbBackend(adb.ADB_PREFIX + path).list("")
+                names = sorted(
+                    (n for n, m in entries if m.kind.value == "dir" and not n.startswith(".")),
+                    key=str.casefold,
+                )
+            except OSError as exc:
+                messagebox.showerror("폴더 열기 실패", str(exc), parent=win)
+                return
+            current.set(path)
+            box.delete(0, tk.END)
+            for name in names:
+                box.insert(tk.END, name)
+
+        def _open(_event=None) -> None:
+            if box.curselection():
+                _show(f"{current.get()}/{box.get(box.curselection()[0])}")
+
+        def _up() -> None:
+            if current.get() != "/sdcard":
+                _show(current.get().rsplit("/", 1)[0])
+
+        def _pick() -> None:
+            path = current.get()
+            if box.curselection():
+                path = f"{path}/{box.get(box.curselection()[0])}"
+            self.var_target.set(adb.ADB_PREFIX + path)
+            self.var_status.set(f"휴대폰 폴더 선택됨: {path} — '스캔 / Dry Run'을 누르세요. (휴대폰에는 아무것도 쓰지 않음)")
+            win.destroy()
+
+        box.bind("<Double-1>", _open)
+        ttk.Button(buttons, text="위로", command=_up).pack(side=tk.LEFT)
+        ttk.Button(buttons, text="이 폴더 선택", command=_pick).pack(side=tk.RIGHT)
+        ttk.Button(buttons, text="열기", command=_open).pack(side=tk.RIGHT, padx=6)
+        win.transient(self.root)
+        self._phone_picker = (win, box, current, _open, _pick)
+        _show("/sdcard")
 
     # ------------------------------------------------------------------
     # Target Registration
@@ -568,6 +691,7 @@ class DisaSyncApp:
             mode = self._compare_mode()
             use_cache = self._uses_records()
             move_detection = self._move_key
+            media_by_size = self.var_media.get()
             workers = self._parse_workers()
             remote_mode = self.var_method.get() == "remote"
         except Exception as exc:
@@ -598,6 +722,7 @@ class DisaSyncApp:
                     move_detection=move_detection,
                     workers=workers,
                     remote_mode=remote_mode,
+                    media_by_size=media_by_size,
                 )
                 if self._cancel_event.is_set():
                     raise ScanCancelled()
@@ -662,7 +787,7 @@ class DisaSyncApp:
             f"예상 격리: {format_bytes(sel.selected_archive_bytes())}  |  "
             f"대상 여유: {free_str}\n"
             f"{format_timing_line(plan.timing)}"
-            + "".join(f"\n{w}" for w in plan.warnings if w.startswith("원격 모드"))
+            + "".join(f"\n{w}" for w in plan.warnings if w.startswith(("원격 모드", "사진·영상")))
         )
 
     def _toggle_selected_row(self) -> None:
@@ -985,6 +1110,10 @@ class DisaSyncApp:
                 if kind == "scan_done":
                     self._set_busy(False)
                     self._render_plan(payload)  # type: ignore[arg-type]
+                elif kind == "adb_ready":
+                    self._set_busy(False)
+                    self.var_status.set("adb 준비 완료")
+                    self._connect_phone_ui()
                 elif kind == "scan_progress":
                     phase, path, done, total, speed, read, elapsed = payload
                     self.var_progress_pct.set(100 * done / total if total else 0)

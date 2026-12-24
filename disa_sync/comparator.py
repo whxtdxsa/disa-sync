@@ -27,6 +27,17 @@ DEFAULT_WORKERS = 4
 _SAME_STATE_SLACK_NS = 2_000_000_000
 
 
+MEDIA_EXTENSIONS = frozenset(
+    ".jpg .jpeg .png .gif .heic .heif .webp .bmp .tif .tiff .dng .cr2 .cr3 .nef .arw .raf .orf .rw2 "
+    ".mp4 .mov .m4v .avi .mkv .wmv .mts .m2ts .3gp .webm".split()
+)
+
+
+def is_media(rel_path: str) -> bool:
+    name = rel_path.rsplit("/", 1)[-1]
+    return "." in name and "." + name.rsplit(".", 1)[1].lower() in MEDIA_EXTENSIONS
+
+
 def _same_state(scanned: FileMetadata, verified: FileMetadata) -> bool:
     """해시하는 동안 확인한 파일이 스캔 때의 파일과 같은 상태인지."""
     return (
@@ -342,10 +353,12 @@ def compare_scans(
     move_detection: str = "smart",
     workers: int = DEFAULT_WORKERS,
     remote_mode: bool = False,
+    media_by_size: bool = False,
 ) -> tuple[list[PlanItem], TimingReport]:
     """Compare source and target scans and classify items according to SPEC sections 4 & 5."""
     t_compare_start = time.perf_counter()
     remote = remote_mode and mode == CompareMode.FAST
+    media = media_by_size and mode == CompareMode.FAST  # 정밀 비교가 우선
     if remote and cache is None:
         raise ValueError("원격 모드는 해시 캐시(동기화 기록)가 필요합니다.")
     hasher = _HashHelper(
@@ -469,12 +482,38 @@ def compare_scans(
     by_record: set[str] = set()
     to_read: list[tuple[str, FileMetadata]] = []
     remote_rels: list[str] = []
+    by_media: set[str] = set()
+    if media:
+        for rel in common_files:
+            src_meta, dst_meta = source_scan.files[rel], target_scan.files[rel]
+            if src_meta.size != dst_meta.size or not is_media(rel):
+                continue
+            row = hasher.record_row(rel)
+            if row is not None and not row["sha256"]:
+                continue  # 다르다고 확인됐거나 업로드가 끝나지 않은 파일
+            by_media.add(rel)
+            items.append(
+                PlanItem(
+                    status=ActionStatus.SAME,
+                    rel_path=rel,
+                    selected=False,
+                    reason="사진·영상: 이름과 크기 일치 (내용·수정일 미확인)",
+                    source_meta=src_meta,
+                    target_meta=dst_meta,
+                    metadata_differs=src_meta.mtime_ns != dst_meta.mtime_ns,
+                    comparison_basis="media_size",
+                    notes=("동일 내용 보장 아님",),
+                )
+            )
     if remote:
-        remote_rels = [r for r in common_files if source_scan.files[r].size == target_scan.files[r].size]
+        remote_rels = [
+            r for r in common_files
+            if r not in by_media and source_scan.files[r].size == target_scan.files[r].size
+        ]
         items.extend(
             _compare_remote(hasher, remote_rels, source_scan, target_scan, mtime_tolerance_ns)
         )
-    handled = set(remote_rels)
+    handled = set(remote_rels) | by_media
     for rel in common_files:
         src_meta, dst_meta = source_scan.files[rel], target_scan.files[rel]
         if src_meta.size != dst_meta.size or rel in handled:
@@ -651,7 +690,10 @@ def compare_scans(
                 continue
             new_rel, old_rel = src_by_key[key][0], dst_by_key[key][0]
             src_meta, dst_meta = source_scan.files[new_rel], target_scan.files[old_rel]
-            if abs(src_meta.mtime_ns - dst_meta.mtime_ns) > mtime_tolerance_ns:
+            # 이동은 실행 직전에 내용을 확인하므로, 옵션이 켜진 사진·영상은 수정일을 보지 않는다.
+            if abs(src_meta.mtime_ns - dst_meta.mtime_ns) > mtime_tolerance_ns and not (
+                media and is_media(new_rel)
+            ):
                 continue
             matched_src_only.add(new_rel)
             matched_dst_only.add(old_rel)

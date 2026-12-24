@@ -35,6 +35,7 @@ class SyncProfile:
     move_detection: str = "smart"
     workers: int = 4
     remote_mode: bool = False
+    media_by_size: bool = False
 
 
 class ProfileStore:

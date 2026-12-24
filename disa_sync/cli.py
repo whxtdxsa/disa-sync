@@ -27,6 +27,7 @@ from .journal import DurableJournal
 from .models import CompareMode, ExclusionConfig
 from .path_safety import PathSafetyError
 from .planner import DEFAULT_MASS_CHANGE_THRESHOLD, build_plan
+from . import adb
 from .cache import default_cache_path
 from .comparator import DEFAULT_WORKERS, MOVE_DETECTION_MODES
 from .recovery import recover_unfinished_jobs
@@ -74,6 +75,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p_plan.add_argument("--no-cache", action="store_true", help="해시 캐시·동기화 기록 비활성화")
     p_plan.add_argument("--move-detection", choices=MOVE_DETECTION_MODES, default="smart", help="이동 찾기 (기본: smart)")
+    p_plan.add_argument("--media-by-size", action="store_true", help="사진·영상은 이름·크기만 비교")
     p_plan.add_argument("--remote", action="store_true", help="원격 모드: 비교 때 대상 파일 내용을 읽지 않음")
     p_plan.add_argument("--workers", type=int, default=DEFAULT_WORKERS, help="동시 읽기 수 (외장 HDD는 1)")
     p_plan.add_argument("--cache-path", default=None, help="외부 SQLite 캐시 파일 경로")
@@ -107,6 +109,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_app.add_argument("--mtime-tolerance-ns", type=int, default=None)
     p_app.add_argument("--no-cache", action="store_true")
     p_app.add_argument("--move-detection", choices=MOVE_DETECTION_MODES, default="smart")
+    p_app.add_argument("--media-by-size", action="store_true")
     p_app.add_argument("--remote", action="store_true", help="원격 모드")
     p_app.add_argument("--workers", type=int, default=DEFAULT_WORKERS)
     p_app.add_argument("--cache-path", default=None)
@@ -144,6 +147,15 @@ def _build_parser() -> argparse.ArgumentParser:
     p_rst.add_argument("--target-id", default=None, help="대상 ID")
     p_rst.add_argument("--cache-path", default=None, help="동기화 기록이 있는 캐시 DB 경로")
     p_rst.add_argument("--approve", action="store_true", help="복원 작업을 명시적으로 승인")
+
+    p_phone = sub.add_parser("phone", help="휴대폰(ADB) 연결: devices / pair / connect")
+    phone_sub = p_phone.add_subparsers(dest="phone_command", required=True)
+    phone_sub.add_parser("devices", help="연결된 휴대폰 목록")
+    p_pair = phone_sub.add_parser("pair", help="무선 디버깅 페어링 (처음 한 번)")
+    p_pair.add_argument("address", help="IP:페어링포트")
+    p_pair.add_argument("code", help="6자리 코드")
+    p_conn = phone_sub.add_parser("connect", help="무선 연결")
+    p_conn.add_argument("address", help="IP:포트")
 
     # V1.0 gui subcommand
     sub.add_parser("gui", help="tkinter 데스크톱 GUI 실행")
@@ -275,6 +287,20 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if getattr(args, "remote", False) and args.mode == CompareMode.ACCURATE.value:
             parser.error("--remote 와 --mode accurate 는 함께 쓸 수 없습니다.")
 
+        if args.command == "phone":
+            try:
+                if args.phone_command == "pair":
+                    print(adb.pair(args.address, args.code))
+                elif args.phone_command == "connect":
+                    print(adb.connect(args.address))
+                else:
+                    for serial, state in adb.list_devices():
+                        print(f"{serial}\t{state}")
+            except adb.AdbError as exc:
+                print(exc, file=sys.stderr)
+                return 1
+            return 0
+
         if args.command == "plan":
             excl = _make_exclusions(args.exclude_dir, args.exclude_ext)
             plan = build_plan(
@@ -289,6 +315,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 move_detection=args.move_detection,
                 workers=args.workers,
                 remote_mode=args.remote,
+                media_by_size=args.media_by_size,
             )
             if args.ai_summary:
                 print(format_ai_summary(plan))
@@ -334,6 +361,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 move_detection=args.move_detection,
                 workers=args.workers,
                 remote_mode=args.remote,
+                media_by_size=args.media_by_size,
             )
             approved_plan = create_approved_plan(
                 plan,

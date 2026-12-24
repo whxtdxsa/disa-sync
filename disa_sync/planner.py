@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import os
 import time
 import uuid
 from collections import Counter
 from datetime import datetime, timezone
 from typing import Optional
 
+from .adb import ADB_TOLERANCE_NS, AdbBackend, is_adb_target
 from .cache import HashCache, default_cache_path
 from .comparator import DEFAULT_WORKERS, compare_scans
 from .fs_info import resolve_mtime_tolerance
@@ -18,7 +20,7 @@ from .models import (
     PlanSummary,
     SyncPlan,
 )
-from .path_safety import validate_root_pair
+from .path_safety import PathSafetyError, _is_same_or_nested, validate_root_pair
 from .scanner import scan_backend
 from .scan_progress import ScanProgress
 from .storage import DEFAULT_HASH_CHUNK_SIZE, LocalBackend
@@ -44,6 +46,7 @@ def build_plan(
     move_detection: str = "smart",
     workers: int = DEFAULT_WORKERS,
     remote_mode: bool = False,
+    media_by_size: bool = False,
 ) -> SyncPlan:
     """Create a read-only V0.1 SyncPlan without writing to source or target."""
     t_total_start = time.perf_counter()
@@ -60,15 +63,27 @@ def build_plan(
         if mode == CompareMode.FAST:
             effective_cache_path = record_path
 
-    src_abs, dst_abs = validate_root_pair(
-        source_root,
-        target_root,
-        cache_path=record_path,
-    )
+    phone = is_adb_target(target_root)
+    if phone:
+        src_abs = os.path.abspath(source_root)
+        if not os.path.isdir(src_abs):
+            raise PathSafetyError(f"원본 경로가 디렉터리가 아닙니다: {src_abs}")
+        if record_path and _is_same_or_nested(os.path.abspath(record_path), src_abs):
+            raise PathSafetyError(f"캐시 경로가 원본 폴더와 겹칠 수 없습니다: {record_path}")
+    else:
+        src_abs, dst_abs = validate_root_pair(
+            source_root,
+            target_root,
+            cache_path=record_path,
+        )
 
     excl = exclusions or ExclusionConfig()
     source_backend = LocalBackend(src_abs, read_only=True, chunk_size=chunk_size)
-    target_backend = LocalBackend(dst_abs, read_only=True, chunk_size=chunk_size)
+    if phone:
+        target_backend = AdbBackend(target_root)
+        dst_abs = target_backend.root_path
+    else:
+        target_backend = LocalBackend(dst_abs, read_only=True, chunk_size=chunk_size)
 
     source_backend.scan_progress = target_backend.scan_progress = progress
     source_backend.scan_side = "원본"
@@ -84,6 +99,8 @@ def build_plan(
         dst_ident.fs_type,
         user_override_ns=mtime_tolerance_override_ns,
     )
+    if phone and mtime_tolerance_override_ns is None:
+        tolerance_ns, tolerance_reason = ADB_TOLERANCE_NS, "휴대폰 (수정일 초 단위) -> 2초"
 
     progress.emit("원본 스캔", force=True)
     source_scan = scan_backend(
@@ -121,6 +138,7 @@ def build_plan(
             move_detection=move_detection,
             workers=workers,
             remote_mode=remote_mode,
+            media_by_size=media_by_size,
         )
     finally:
         if cache_obj is not None:
@@ -183,6 +201,10 @@ def build_plan(
             f"원본에 파일이 없는데 대상에 파일 {target_file_count}건이 존재합니다. 실행 차단."
         )
 
+    if phone:
+        blocked = True
+        block_reasons.append("휴대폰은 아직 비교만 지원합니다. 휴대폰에는 아무것도 쓰지 않습니다.")
+
     mass_change_warning = False
     if target_file_count > 0 and ratio >= mass_change_threshold:
         mass_change_warning = True
@@ -197,6 +219,10 @@ def build_plan(
     assumed = sum(1 for item in items if item.comparison_basis == "size_assumed")
     if assumed:
         warnings.append(f"원격 모드: 파일 {assumed}개는 내용 확인 없이 크기만으로 '동일' 처리했습니다.")
+
+    by_media = sum(1 for item in items if item.comparison_basis == "media_size")
+    if by_media:
+        warnings.append(f"사진·영상 {by_media}개는 이름·크기만으로 '동일' 처리했습니다.")
 
     if remote_mode:
         guarantee_note = "원격 비교 (대상 파일 내용을 읽지 않음, SAME은 동일 내용 보장이 아님)"
