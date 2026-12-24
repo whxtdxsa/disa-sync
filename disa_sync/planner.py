@@ -201,10 +201,6 @@ def build_plan(
             f"원본에 파일이 없는데 대상에 파일 {target_file_count}건이 존재합니다. 실행 차단."
         )
 
-    if phone:
-        blocked = True
-        block_reasons.append("휴대폰은 아직 비교만 지원합니다. 휴대폰에는 아무것도 쓰지 않습니다.")
-
     mass_change_warning = False
     if target_file_count > 0 and ratio >= mass_change_threshold:
         mass_change_warning = True

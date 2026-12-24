@@ -10,6 +10,7 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 from typing import Optional
 
 from . import adb
+from .adb_sync import execute_phone_plan
 from .approval import PlanApprovalError, create_approved_plan
 from .cache import default_cache_path
 from .comparator import DEFAULT_WORKERS
@@ -620,7 +621,7 @@ class DisaSyncApp:
             if box.curselection():
                 path = f"{path}/{box.get(box.curselection()[0])}"
             self.var_target.set(adb.ADB_PREFIX + path)
-            self.var_status.set(f"휴대폰 폴더 선택됨: {path} — '스캔 / Dry Run'을 누르세요. (휴대폰에는 아무것도 쓰지 않음)")
+            self.var_status.set(f"휴대폰 폴더 선택됨: {path} — '스캔 / Dry Run'으로 먼저 비교하세요.")
             win.destroy()
 
         box.bind("<Double-1>", _open)
@@ -829,6 +830,10 @@ class DisaSyncApp:
             messagebox.showwarning("실행 차단", "\n".join(plan.block_reasons))
             return
 
+        if adb.is_adb_target(plan.target_root):
+            self._execute_phone(plan)
+            return
+
         try:
             reg = self._resolve_registration()
         except TargetVerificationError as exc:
@@ -898,6 +903,50 @@ class DisaSyncApp:
                 self._events.put(("exec_done", report))
             except InsufficientSpaceError as exc:
                 self._events.put(("error", f"여유 공간 부족: {exc}"))
+            except Exception as exc:
+                self._events.put(("error", f"실행 오류: {exc}"))
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _execute_phone(self, plan: SyncPlan) -> None:
+        """휴대폰은 대상 등록 없이, 비교한 기기와 같은지 확인하고 실행한다."""
+        selected = {i.rel_path for i in plan.items if self._selection.is_selected(i)}
+        if not selected:
+            messagebox.showinfo("실행", "선택된 실행 항목이 없습니다.")
+            return
+        confirm_mass = False
+        if plan.mass_change_warning:
+            confirm_mass = messagebox.askyesno(
+                "대량 변경 경고 확인", "옮기거나 보관할 파일이 많습니다. 휴대폰 폴더가 맞습니까?"
+            )
+            if not confirm_mass:
+                return
+        if not messagebox.askyesno(
+            "휴대폰 동기화 승인",
+            f"대상: {plan.target_root}\n선택 항목: {len(selected)}건\n"
+            f"예상 전송량: {format_bytes(self._selection.selected_transfer_bytes())}\n\n"
+            "바뀌는 이전 파일은 휴대폰의 .DisaSync 폴더에 보관합니다(삭제하지 않음). 시작할까요?",
+        ):
+            return
+        record_path = (self.cache_path or default_cache_path()) if self._uses_records() else None
+        self._cancel_event.clear()
+        self._set_busy(True)
+        self.var_progress_pct.set(0.0)
+        self.var_progress_text.set("휴대폰 동기화 시작 중...")
+        self.var_status.set(f"실행 중 ({plan.job_id})...")
+
+        def _worker() -> None:
+            try:
+                report = execute_phone_plan(
+                    plan,
+                    selected,
+                    approved=True,
+                    confirm_mass_change=confirm_mass,
+                    record_path=record_path,
+                    cancel_event=self._cancel_event,
+                    progress_callback=lambda p: self._events.put(("progress", p)),
+                )
+                self._events.put(("exec_done", report))
             except Exception as exc:
                 self._events.put(("error", f"실행 오류: {exc}"))
 

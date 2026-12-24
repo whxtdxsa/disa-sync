@@ -1,6 +1,6 @@
-"""읽기 전용 Android(ADB) 백엔드. USB와 무선 디버깅을 모두 지원한다.
+"""비교용 Android(ADB) 백엔드. USB와 무선 디버깅을 모두 지원한다.
 
-휴대폰에는 아무것도 쓰지 않는다. 해시는 휴대폰에서 sha256sum 으로 계산해
+이 백엔드는 읽기만 한다(실행은 adb_sync.py). 해시는 휴대폰에서 sha256sum 으로 계산해
 파일을 PC로 가져오지 않는다. 대상 경로 표기는 'adb:/sdcard/폴더'.
 """
 
@@ -259,7 +259,7 @@ class AdbBackend(StorageBackend):
             return None
 
     def copy(self, src_rel: str, dst_rel: str) -> None:
-        raise ReadOnlyBackendError("휴대폰은 아직 비교만 지원합니다.")
+        raise ReadOnlyBackendError("비교 백엔드는 읽기 전용입니다.")
 
     def move(self, src_rel: str, dst_rel: str) -> None:
-        raise ReadOnlyBackendError("휴대폰은 아직 비교만 지원합니다.")
+        raise ReadOnlyBackendError("비교 백엔드는 읽기 전용입니다.")

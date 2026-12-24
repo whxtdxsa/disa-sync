@@ -21,6 +21,13 @@ if a[0] == "devices":
     print("List of devices attached\n" + os.environ.get("FAKE_DEVICES", "R3CX\tdevice"))
 elif a[0] == "connect":
     print("failed to connect to x" if "bad" in a[1] else "connected to " + a[1])
+elif a[:1] == ["-s"] and a[2] == "push":
+    data = open(a[3], "rb").read()
+    if os.environ.get("FAKE_PUSH") == "corrupt":
+        data = data[:-1] + b"?"
+    if os.environ.get("FAKE_PUSH") == "fail":
+        sys.stderr.write("device offline"); sys.exit(1)
+    open(a[4].replace("/sdcard", root), "wb").write(data)
 elif a[:1] == ["-s"]:
     cmd = a[3]
     if cmd == "getprop ro.serialno":
@@ -71,7 +78,7 @@ class AdbTest(unittest.TestCase):
         self.assertEqual(got["new.txt"], ActionStatus.COPY)
         self.assertEqual(got["only_phone.txt"], ActionStatus.ARCHIVE)
         self.assertEqual(plan.timing.files_hashed, 2)
-        self.assertTrue(plan.blocked)
+        self.assertFalse(plan.blocked)
         self.assertEqual(before, sorted((str(p), p.stat().st_mtime_ns) for p in self.phone.rglob("*")))
         self.assertEqual(self.plan().timing.files_hashed, 0)
 
