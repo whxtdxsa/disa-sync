@@ -33,7 +33,9 @@ class ScanProgress:
     def emit(self, phase, path='', done=0, total=0, speed=0, force=False):
         self.check()
         now = time.monotonic()
-        if self.callback and (force or now-self.last >= .15):
+        if force and 'SHA-256' in phase and self.files_done and now-self.last < .12:
+            return
+        if self.callback and (force or now-self.last >= .12):
             self.last = now
             if self.files_total and 'SHA-256' in phase:
                 path = f'[{self.files_done}/{self.files_total}개 완료] {path}'

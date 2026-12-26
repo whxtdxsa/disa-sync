@@ -1,5 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller spec file for Disa Sync V2.0 (Windows EXE packaging)."""
+"""PyInstaller spec file for Disa Sync V3.5 (Windows EXE packaging)."""
 
 from PyInstaller.utils.hooks import collect_submodules
 
@@ -26,7 +26,7 @@ exe = EXE(
     a.binaries,
     a.datas,
     [],
-    name="DisaSync",
+    name="DisaSync-V3.5",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

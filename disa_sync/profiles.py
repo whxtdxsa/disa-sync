@@ -36,6 +36,7 @@ class SyncProfile:
     workers: int = 4
     remote_mode: bool = False
     media_by_size: bool = False
+    operation: str = "변경분만 복사"
 
 
 class ProfileStore:

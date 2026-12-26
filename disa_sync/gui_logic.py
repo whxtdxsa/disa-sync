@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 from .approval import EXECUTABLE_STATUSES
-from .models import ActionStatus, PlanItem, SyncPlan
+from .models import ExclusionConfig, ActionStatus, PlanItem, SyncPlan
 from .registry import TargetRegistration
 from .report import format_bytes
 
@@ -19,6 +19,8 @@ class ArchiveEntry:
     size: int
     mtime_ns: int
     full_path: str
+    inode: int = 0
+    ctime_ns: int = 0
 
 
 def format_speed(bytes_per_sec: float) -> str:
@@ -42,17 +44,27 @@ def format_eta(seconds: Optional[float]) -> str:
 
 METHOD_LABELS = {"remote": "원격", "fast": "빠른", "accurate": "정밀"}
 METHOD_HINTS = {
-    "remote": "Z드라이브(네트워크)용. 대상 파일을 내려받지 않고 PC에서 바뀐 것을 찾습니다.",
-    "fast": "USB·외장 드라이브용. 크기·수정일이 다를 때만 양쪽 내용을 읽습니다.",
-    "accurate": "가끔 점검용. 크기가 같은 파일은 모두 읽습니다 (대상도 내려받음).",
+    "remote": "NAS·ipDISK용. 각 파일을 지난 기록과 비교합니다. 처음에는 경로와 크기가 같으면 같은 파일로 봅니다.",
+    "fast": "PC·외장하드용. 크기와 수정일이 같으면 건너뛰고, 크기는 같지만 수정일이 다르면 내용을 확인합니다.",
+    "accurate": "내용 점검용. 크기가 같아도 양쪽 파일을 직접 읽어 비교합니다. NAS에서는 오래 걸릴 수 있습니다.",
 }
 
 
 def move_labels(method: str) -> dict[str, str]:
     """비교 방식에 따라 의미가 있는 이동 찾기 선택지만 돌려준다."""
     if method == "fast":
-        return {"smart": "빠르게(권장)", "full": "내용 전부 읽기", "off": "끄기"}
+        return {"smart": "유력 후보만 (권장)", "full": "같은 크기 후보 전체", "off": "끄기"}
     return {"smart": "켬(권장)", "off": "끄기"}
+
+
+def move_hint(method, key):
+    if key == "off":
+        return "이동한 파일을 찾지 않습니다. 경로가 바뀐 파일은 새 파일로 복사합니다."
+    if method == "remote":
+        return "이름·크기·수정일과 이전 기록으로 이동 후보를 찾습니다. NAS 파일을 전부 읽지 않습니다."
+    if method == "accurate" or key == "full":
+        return "크기가 같은 후보를 모두 비교해 이름과 수정일이 함께 바뀐 파일도 찾습니다. 시간이 더 걸립니다."
+    return "이름이나 수정일이 같거나 기록이 있는 후보 위주로 찾습니다. 이름과 날짜가 모두 바뀌면 놓칠 수 있습니다."
 
 
 def method_of(compare_mode: str, remote_mode: bool) -> str:
@@ -64,6 +76,13 @@ def method_of(compare_mode: str, remote_mode: bool) -> str:
 
 def parse_csv_patterns(text: str) -> list[str]:
     return [part.strip() for part in text.replace(";", ",").split(",") if part.strip()]
+
+
+def parse_exclusions(folders: str, extensions: str) -> ExclusionConfig:
+    dirs = parse_csv_patterns(folders.replace(chr(92), "/"))
+    exts = (part.removeprefix("*.") for part in parse_csv_patterns(extensions))
+    return ExclusionConfig(excluded_dirs=tuple(dict.fromkeys([".DisaSync", *dirs])),
+                           excluded_extensions=tuple(dict.fromkeys(exts)))
 
 
 class PlanSelectionState:
@@ -130,21 +149,27 @@ class PlanSelectionState:
 
 def list_archive_files(reg: TargetRegistration) -> list[ArchiveEntry]:
     """Enumerate archived files under a registered target's archive directory."""
+    from .safe_fs import assert_safe
+    assert_safe(os.path.dirname(reg.mgmt_dir), reg.archive_root)
     entries: list[ArchiveEntry] = []
     if not os.path.isdir(reg.archive_root):
         return entries
 
     for job_entry in sorted(os.scandir(reg.archive_root), key=lambda e: e.name, reverse=True):
+        assert_safe(reg.archive_root, job_entry.path)
         if not job_entry.is_dir():
             continue
         job_id = job_entry.name
         for dirpath, dirnames, filenames in os.walk(job_entry.path):
+            for d in dirnames:
+                assert_safe(reg.archive_root, os.path.join(dirpath, d))
             dirnames.sort()
             filenames.sort()
             for fname in filenames:
                 full = os.path.join(dirpath, fname)
                 rel = os.path.relpath(full, job_entry.path).replace("\\", "/")
                 try:
+                    assert_safe(reg.archive_root, full)
                     st = os.lstat(full)
                 except OSError:
                     continue
@@ -154,7 +179,7 @@ def list_archive_files(reg: TargetRegistration) -> list[ArchiveEntry]:
                         rel_path=rel,
                         size=st.st_size,
                         mtime_ns=st.st_mtime_ns,
-                        full_path=full,
+                        full_path=full, inode=st.st_ino, ctime_ns=st.st_ctime_ns,
                     )
                 )
     return entries

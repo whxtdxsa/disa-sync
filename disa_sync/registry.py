@@ -57,7 +57,19 @@ class TargetRegistration:
 
     @property
     def logs_root(self) -> str:
-        return os.path.join(self.mgmt_dir, LOGS_DIRNAME)
+        from hashlib import sha256
+        from .journal import default_journal_path
+        key = sha256(self.target_id.encode("utf8")).hexdigest()[:16]
+        return os.path.join(os.path.dirname(default_journal_path()), LOGS_DIRNAME, key)
+
+    def prepare_logs(self, *roots):
+        from .safe_fs import safe_makedirs
+        base = os.path.dirname(os.path.dirname(self.logs_root))
+        for root in (*roots, self.target_root, self.mgmt_dir):
+            if _is_same_or_nested(os.path.realpath(root), os.path.realpath(self.logs_root)):
+                raise PathSafetyError("PC 로그 폴더와 작업 경로가 겹칩니다.")
+        os.makedirs(base, exist_ok=True)
+        safe_makedirs(base, self.logs_root)
 
     @property
     def lock_file(self) -> str:
@@ -186,7 +198,6 @@ def register_target(
 
     os.makedirs(reg.temp_root, exist_ok=True)
     os.makedirs(reg.archive_root, exist_ok=True)
-    os.makedirs(reg.logs_root, exist_ok=True)
     _atomic_write_json(reg.registration_file, asdict(reg))
     return reg
 
@@ -197,7 +208,11 @@ def load_registration_from_dir(mgmt_dir: str) -> TargetRegistration:
         raise TargetVerificationError(f"등록 파일(target.json)이 없습니다: {reg_file}")
     with open(reg_file, "r", encoding="utf-8") as f:
         data = json.load(f)
-    return TargetRegistration(**data)
+    reg = TargetRegistration(**data)
+    if (os.path.normcase(os.path.abspath(reg.mgmt_dir)) != os.path.normcase(os.path.abspath(mgmt_dir))
+            or os.path.basename(os.path.abspath(mgmt_dir)) != reg.target_id):
+        raise TargetVerificationError("등록 파일의 관리 경로가 일치하지 않습니다.")
+    return reg
 
 
 def find_target_registration(
@@ -209,6 +224,10 @@ def find_target_registration(
     """Locate target registration inside mgmt_root matching target_root (and optional target_id)."""
     target_abs = os.path.abspath(target_root)
     base_mgmt = os.path.abspath(mgmt_root or default_mgmt_root(target_abs))
+    from .ipdisk import resolve
+    pinned = resolve(target_abs, base_mgmt, target_id)
+    if pinned is not None:
+        return pinned
     if not os.path.isdir(base_mgmt):
         raise TargetVerificationError(
             f"관리 영역이 존재하지 않습니다(미등록 대상): {base_mgmt}. 먼저 register를 수행하세요."
@@ -259,6 +278,9 @@ def verify_target_identity(
         raise TargetVerificationError(f"대상 경로에 접근할 수 없습니다(연결 해제 가능): {target_abs}")
 
     ident = current_identity or detect_device_identity(target_abs)
+    from .ipdisk import BoundTarget, stable_identity
+    if isinstance(reg, BoundTarget):
+        return stable_identity(reg, target_abs, ident)
     if not ident.identity_certain:
         raise TargetVerificationError(
             f"현재 장치 식별이 불확실하여 실행을 차단합니다: {ident.device_id} ({ident.note})"

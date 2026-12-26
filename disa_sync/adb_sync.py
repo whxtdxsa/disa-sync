@@ -7,7 +7,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import posixpath
@@ -19,9 +18,11 @@ import time
 from datetime import datetime, timezone
 from typing import Callable, Optional
 
+from . import phone_recovery
 from .adb import AdbBackend, AdbError, find_adb
 from .cache import HashCache, default_cache_path
 from .executor import ExecutionProgress, ExecutionReport, ItemExecutionOutcome
+from .file_digest import local_digest
 from .models import ActionStatus, FileMetadata, PlanItem, SyncPlan
 from .path_safety import join_rel_path
 
@@ -35,6 +36,8 @@ class Cancelled(RuntimeError):
 def management_root(base: str) -> str:
     """대상과 같은 저장공간의 최상단에 둔다 (이름 변경만으로 옮길 수 있게)."""
     parts = base.split("/")
+    if base.startswith("/storage/emulated/"):
+        return "/".join(parts[:4]) + "/.DisaSync"
     top = "/sdcard" if parts[1] == "sdcard" else "/".join(parts[:3])
     return f"{top}/.DisaSync"
 
@@ -96,14 +99,6 @@ class _Phone:
                     raise Cancelled("사용자 중단 (전송 도중)")
         if proc.returncode != 0:
             raise AdbError(f"전송 실패: {err.decode('utf-8', errors='replace').strip()}")
-
-
-def _local_sha256(path: str) -> str:
-    digest = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(2 * 1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def _unchanged_source(plan: SyncPlan, item: PlanItem) -> str:
@@ -188,6 +183,7 @@ def execute_phone_plan(
         emit(rel, index)
         dst = posixpath.join(backend.base, rel)
         archive: Optional[str] = None
+        pending = None
         digest: Optional[str] = None
         try:
             log(phase="start", action=item.status.value, path=rel)
@@ -203,8 +199,13 @@ def execute_phone_plan(
                 if free is not None and free < size + MARGIN_BYTES:
                     raise RuntimeError("휴대폰의 여유 공간이 부족합니다.")
                 record("mark_different", rel)  # 끝까지 성공해야 '동일'로 기록된다
-                digest = _local_sha256(local)
+                digest = local_digest(local)
                 temp = f"{job_dir}/temp/{index:06d}.tmp"
+                phone.refuse_links(temp)
+                if phone.exists(temp):
+                    raise RuntimeError("기존 임시 파일을 먼저 점검하세요.")
+                pending = phone_recovery.begin(log_dir, backend, plan.job_id, index, rel,
+                                               item.status == ActionStatus.UPDATE, digest)
                 phone.sh(f"mkdir -p {shlex.quote(posixpath.dirname(temp))}")
                 phone.push(local, temp, cancel_event)
                 if phone.sha256(temp) != digest:
@@ -215,6 +216,7 @@ def execute_phone_plan(
                 if item.status == ActionStatus.UPDATE:
                     archive = f"{job_dir}/archive/{rel}"
                     log(phase="archive", path=rel, archive=archive)
+                    _unchanged_target(phone, rel, item.target_meta)
                     phone.move(dst, archive)
                 try:
                     phone.move(temp, dst)
@@ -228,7 +230,7 @@ def execute_phone_plan(
                 local = _unchanged_source(plan, item)
                 old = posixpath.join(backend.base, item.target_old_rel_path)
                 record("mark_different", rel)
-                digest = _local_sha256(local)
+                digest = local_digest(local)
                 if phone.sha256(old) != digest:
                     raise RuntimeError("이동할 휴대폰 파일의 내용이 PC 파일과 다릅니다.")
                 log(phase="move", path=rel, old=old)
@@ -237,6 +239,8 @@ def execute_phone_plan(
                 _unchanged_target(phone, rel, item.target_meta)
                 archive = f"{job_dir}/archive/{rel}"
                 log(phase="archive", path=rel, archive=archive)
+                from .presence import require_absent
+                require_absent(plan.source_root, rel)
                 phone.move(dst, archive)
             else:
                 phone.sh(f"mkdir -p {shlex.quote(dst)}")
@@ -247,6 +251,8 @@ def execute_phone_plan(
                     record("put_record", item.source_meta, saved, digest)
                     report.records_saved += bool(record_path)
             log(phase="done", path=rel)
+            if pending:
+                pending.unlink()
             report.succeeded.append(ItemExecutionOutcome(
                 **outcome, state="DONE", message="완료", sha256=digest, archive_path=archive))
         except Cancelled as exc:
@@ -261,6 +267,9 @@ def execute_phone_plan(
                 backend._shell("true")
             except OSError:
                 report.aborted, report.abort_reason = True, "휴대폰 연결이 끊어졌습니다."
+                for n, rest in enumerate(items[index+1:], index+1):
+                    report.cancelled.append(ItemExecutionOutcome(item_index=n, action=rest.status.value,
+                        rel_path=rest.rel_path, state="CANCELLED", message="연결 끊김 · 미실행"))
                 break
         emit(rel, index + 1)
 

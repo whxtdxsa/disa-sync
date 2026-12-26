@@ -156,7 +156,17 @@ class DurableJournal:
             )
             """
         )
+        conn.execute("""CREATE TABLE IF NOT EXISTS recovery_holds (
+            job_id TEXT, item_index INTEGER, PRIMARY KEY(job_id,item_index))""")
         self._conn = conn
+
+    def hold(self, row, enabled):
+        sql = ("INSERT OR IGNORE INTO recovery_holds VALUES (?,?)" if enabled else
+               "DELETE FROM recovery_holds WHERE job_id=? AND item_index=?")
+        self._require_conn().execute(sql, (row.job_id, row.item_index))
+
+    def holds(self):
+        return set(map(tuple, self._require_conn().execute("SELECT job_id,item_index FROM recovery_holds")))
 
     def close(self) -> None:
         if self._conn is not None:
@@ -354,7 +364,9 @@ def write_recovery_manifest(
     target_root: str,
     items: list[JournalItem],
 ) -> str:
-    """Atomically write minimal recovery manifest inside target management logs directory."""
+    """Atomically write minimal recovery manifest in the PC logs directory."""
+    if not job_id or any(ch in job_id for ch in "/\\:"):
+        raise ValueError("잘못된 로그 작업 ID")
     assert_safe(logs_root, logs_root)
     os.makedirs(logs_root, exist_ok=True)
     manifest_path = os.path.join(logs_root, f"manifest-{job_id}.json")

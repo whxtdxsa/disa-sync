@@ -33,9 +33,33 @@ def scan_backend(
         device=ident,
     )
 
+    progress = getattr(backend, "scan_progress", None)
+    counts = [0, 0]
+    if progress:
+        import threading
+        count_lock = threading.Lock()
+        phase = backend.scan_side + " 스캔"
+
+    def report(path, kind=None, force=False):
+        if progress:
+            with count_lock:
+                if kind == EntryKind.FILE:
+                    counts[0] += 1
+                elif kind == EntryKind.DIR:
+                    counts[1] += 1
+                progress.emit(phase, path or ".", counts[0], counts[1],
+                              counts[0] / max(.001, time.perf_counter()-start), force=force)
+
     def _list(rel_dir: str):
         try:
-            return rel_dir, list(backend.list(rel_dir)), None
+            if progress:
+                progress.check()
+            report(rel_dir)
+            rows = []
+            for name, meta in backend.list(rel_dir):
+                report(meta.rel_path, meta.kind)
+                rows.append((name, meta))
+            return rel_dir, rows, None
         except OSError as exc:
             return rel_dir, [], exc
 
@@ -45,7 +69,7 @@ def scan_backend(
             frontier = [""]
             while frontier:
                 children: list[str] = []
-                for listing in pool.map(_list, frontier):
+                for listing in pool.map(_list, frontier, buffersize=max(2, 2 * workers)):
                     yield (*listing, children)
                 frontier = children
 
@@ -66,6 +90,8 @@ def scan_backend(
         entries.sort(key=lambda item: item[0])
 
         for name, meta in entries:
+            if progress:
+                progress.check()
             rel_path = meta.rel_path
 
             # Reparse points (symlinks/junctions) are excluded by default
@@ -149,5 +175,6 @@ def scan_backend(
         if current_rel and not has_any_child:
             result.empty_dirs.add(current_rel)
 
+    report("탐색 완료", force=True)
     result.scan_duration_s = time.perf_counter() - start
     return result

@@ -59,7 +59,7 @@ class RemoteModeTest(RemoteSpeedTest):
                 if os.path.exists(self.db):
                     os.remove(self.db)
                 self.remote()
-                _write(self.src / "a.bin", b"b" * 100, TS + 5)  # 대상보다 과거여도 잡아야 함
+                _write(self.src / "a.bin", b"b" * 100, TS + 500_000_000)  # 대상보다 과거여도 잡아야 함
                 self.assertEqual(self.one(self.remote()), ActionStatus.UPDATE)
 
     def test_touched_but_unchanged_source_is_not_uploaded(self) -> None:
@@ -78,7 +78,7 @@ class RemoteModeTest(RemoteSpeedTest):
         _write(self.src / "a.bin", b"a" * 100)
         _write(self.dst / "a.bin", b"a" * 100, LATER)
         self.remote()
-        _write(self.src / "a.bin", b"b" * 100, TS + 5)
+        _write(self.src / "a.bin", b"b" * 100, TS + 500_000_000)
         plan = self.remote()
         with mock.patch("disa_sync.executor._copy_stream_and_verify", side_effect=OSError("연결 끊김")):
             self.assertEqual(len(self.run_plan(plan).failed), 1)
@@ -95,8 +95,11 @@ class RemoteModeTest(RemoteSpeedTest):
         for _ in range(2):  # 같은 승인 계획을 다시 실행
             with DurableJournal(str(self.tmp / "journal.db")) as journal:
                 execute_approved_plan(approved, reg, journal, record_path=self.db)
-        os.utime(self.dst / "a.bin", ns=(LATER,) * 2)
         self.assertEqual(self.one(self.remote()), ActionStatus.SAME)
+        os.utime(self.dst / "a.bin", ns=(LATER,) * 2)
+        item = self.remote().items[0]
+        self.assertEqual(item.comparison_basis, "target_changed")
+        self.assertFalse(item.selected)
 
     def test_difference_found_by_normal_compare_is_not_assumed_same(self) -> None:
         _write(self.src / "a.bin", b"b" * 100, TS)

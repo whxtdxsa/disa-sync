@@ -1,3 +1,3 @@
-"""Disa Sync V2.0 — Multi-target management, history, durable sync engine, and tkinter GUI."""
+"""Disa Sync V3.5 — Multi-target management, history, durable sync engine, and tkinter GUI."""
 
-__version__ = "2.0.0"
+__version__ = "3.5.0"

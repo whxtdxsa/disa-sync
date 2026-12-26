@@ -1,4 +1,4 @@
-"""Build helper for packaging Disa Sync V2.0 as a Windows EXE via PyInstaller."""
+"""Build helper for packaging Disa Sync V3.1 as a Windows EXE via PyInstaller."""
 
 from __future__ import annotations
 
@@ -38,7 +38,7 @@ def build() -> int:
     rc = check_only()
     if rc != 0:
         return rc
-    cmd = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", str(SPEC_PATH)]
+    cmd = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--workpath", "packaging-work", "--distpath", "release", str(SPEC_PATH)]
     print("실행:", " ".join(cmd))
     return subprocess.run(cmd, cwd=str(ROOT)).returncode
 

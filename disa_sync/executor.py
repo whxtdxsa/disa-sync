@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+from .file_digest import hash_file_checked as _hash_file_direct
 import json
 import os
 import shutil
@@ -104,25 +105,6 @@ def _lstat_meta(root: str, rel_path: str) -> FileMetadata:
     return stat_to_metadata(rel_path, st, is_symlink=stat.S_ISLNK(st.st_mode))
 
 
-def _hash_file_direct(full_path: str, chunk_size: int) -> tuple[str, os.stat_result]:
-    before = os.lstat(full_path)
-    hasher = hashlib.sha256()
-    with open(full_path, "rb") as f:
-        while True:
-            chunk = f.read(chunk_size)
-            if not chunk:
-                break
-            hasher.update(chunk)
-    after = os.lstat(full_path)
-    if (
-        before.st_size != after.st_size
-        or before.st_mtime_ns != after.st_mtime_ns
-        or (before.st_ino and after.st_ino and before.st_ino != after.st_ino)
-    ):
-        raise RuntimeError(f"해시 검증 중 파일 메타데이터가 변경되었습니다: {full_path}")
-    return hasher.hexdigest(), after
-
-
 def _move_no_overwrite(src_path: str, dst_path: str, *, src_root: str, dst_root: str) -> None:
     """Move a file on the same volume without ever overwriting or following links."""
     assert_safe(dst_root, dst_path)
@@ -156,12 +138,12 @@ def _verify_same_file(
 
 
 def _write_item_record(reg: TargetRegistration, jitem: JournalItem) -> None:
-    """Keep a small per-item record on the target volume current (inspection aid)."""
+    """Write the per-item diagnostic record on this PC."""
     job_dir = os.path.join(reg.logs_root, f"job-{jitem.job_id}")
-    safe_makedirs(reg.mgmt_dir, job_dir)
+    safe_makedirs(reg.logs_root, job_dir)
     final = os.path.join(job_dir, f"item-{jitem.item_index:06d}.json")
     tmp = f"{final}.{uuid.uuid4().hex[:8]}.tmp"
-    with guard((reg.mgmt_dir, tmp), (reg.mgmt_dir, final)):
+    with guard((reg.logs_root, tmp), (reg.logs_root, final)):
         with open(tmp, "x", encoding="utf-8") as f:
             json.dump(asdict(jitem), f, ensure_ascii=False)
             f.flush()
@@ -219,11 +201,9 @@ def _copy_stream_and_verify(
     expected_sha256: Optional[str],
     cancel_event: Optional[threading.Event],
     on_bytes: Callable[[int], None],
+    network_fast: bool = False,
 ) -> tuple[str, int]:
     """Copy source -> temp while computing SHA-256, fsync temp, then re-read temp to verify SHA-256."""
-    parent = os.path.dirname(temp_full)
-    if parent:
-        os.makedirs(parent, exist_ok=True)
 
     src_hasher = hashlib.sha256()
     bytes_written = 0
@@ -247,6 +227,9 @@ def _copy_stream_and_verify(
         raise RuntimeError(
             f"승인 계획 해시 불일치: expected={expected_sha256}, actual={src_digest}"
         )
+
+    if network_fast:
+        return src_digest, bytes_written
 
     # Re-read temp file and compare SHA-256 (per SPEC sections 7 & 8.2)
     tmp_digest, tmp_stat = _hash_file_direct(temp_full, chunk_size)
@@ -274,7 +257,7 @@ def _mark_pending(record_path, source_ident, target_ident, items) -> None:
         pass
 
 
-def _save_records(record_path, source_ident, target_ident, src_abs, dst_abs, plan, outcomes) -> int:
+def _save_records(record_path, source_ident, target_ident, src_abs, dst_abs, plan, outcomes, network_fast=False) -> int:
     """검증을 마친 COPY/UPDATE/MOVE 결과를 비교 때와 같은 목록 조회 값으로 기록한다."""
     done = [o for o in outcomes if o.action in ("COPY", "UPDATE", "MOVE") and o.sha256]
     if not done:
@@ -302,10 +285,10 @@ def _save_records(record_path, source_ident, target_ident, src_abs, dst_abs, pla
                     continue
                 # 승인 이후 원본이 바뀌었으면 기록하지 않는다.
                 if src.size != item.expected_src_size or (
-                    abs(src.mtime_ns - item.expected_src_mtime_ns) > plan.mtime_tolerance_ns
+                    src.mtime_ns != item.expected_src_mtime_ns
                 ):
                     continue
-                saved += store.put_record(source_ident, target_ident, src, dst, outcome.sha256)
+                saved += store.put_record(source_ident, target_ident, src, dst, outcome.sha256, assumed=network_fast)
     except (sqlite3.Error, OSError):
         pass
     return saved
@@ -320,10 +303,13 @@ def execute_approved_plan(
     cancel_event: Optional[threading.Event] = None,
     fault_hook: Optional[FaultHook] = None,
     progress_callback: Optional[ProgressCallback] = None,
+    notify_item_start: bool = False,
     free_space_provider: Optional[Callable[[str], int]] = None,
     current_target_identity: Optional[DeviceIdentity] = None,
     space_safety_margin_bytes: int = DEFAULT_SPACE_SAFETY_MARGIN_BYTES,
     record_path: Optional[str] = None,
+    network_fast: bool = False,
+    limit_mib: float = 0,
 ) -> ExecutionReport:
     """Execute only selected items of a verified ApprovedPlan under target lock & durable journal."""
     t_start = time.perf_counter()
@@ -346,11 +332,14 @@ def execute_approved_plan(
         raise TargetVerificationError(
             f"원본 장치가 승인 당시와 다르거나 확인할 수 없습니다: 승인={plan.source_device_id}, 현재={source_ident.device_id}"
         )
-    for managed in (reg.temp_root, reg.archive_root, reg.logs_root, reg.lock_file):
+    reg.prepare_logs(src_abs)
+    for managed in (reg.temp_root, reg.archive_root, reg.lock_file):
         assert_safe(reg.mgmt_dir, managed)
 
     free_fn = free_space_provider or _default_free_space
     report = ExecutionReport(job_id=plan.job_id, target_id=reg.target_id)
+    if network_fast:
+        report.verification_note = "원격 고속 전송 · 원본 SHA-256 및 전송 크기 확인, 대상 내용 재검증 생략"
     selected_items = [it for it in plan.items if it.selected]
     total_bytes_planned = sum(
         (it.expected_src_size or 0) for it in selected_items if it.status in ("COPY", "UPDATE")
@@ -391,7 +380,11 @@ def execute_approved_plan(
     def _bump_bytes(n: int) -> None:
         nonlocal transferred_so_far
         transferred_so_far += n
-        _emit_progress("")
+        if limit_mib > 0:
+            delay = transferred_so_far / (limit_mib * 1048576) - (time.perf_counter() - t_start)
+            if delay > 0:
+                (cancel_event or threading.Event()).wait(delay)
+        _emit_progress(item.rel_path)
 
     temp_job_dir = os.path.join(reg.temp_root, plan.job_id)
     archive_job_dir = os.path.join(reg.archive_root, plan.job_id)
@@ -410,10 +403,14 @@ def execute_approved_plan(
                     f"대상 여유 공간 부족: 필요(보수적)={required_initial} B, 가용={free_now} B"
                 )
 
-        if record_path:
-            _mark_pending(record_path, source_ident, target_ident, selected_items)
 
         journal.open()
+        from .pending import protected
+        holds = journal.holds()
+        blocked = protected(r for r in journal.get_unfinished_items(reg.target_id)
+                            if (r.job_id != plan.job_id and r.state != "FAILED") or (r.job_id, r.item_index) in holds)
+        if any(blocked(it) for it in selected_items):
+            raise RuntimeError("미완료 작업과 경로가 겹칩니다. 다시 스캔하세요.")
         journal.upsert_job(
             job_id=plan.job_id,
             target_id=reg.target_id,
@@ -434,6 +431,9 @@ def execute_approved_plan(
                 journal.put_item(new_jitem)
                 journal_items.append(new_jitem)
 
+        if record_path:
+            _mark_pending(record_path, source_ident, target_ident,
+                          (it for it, row in zip(selected_items, journal_items) if row.state != "DONE"))
         manifest_path = write_recovery_manifest(reg.logs_root, plan.job_id, reg.target_id, dst_abs, journal_items)
         report.manifest_path = manifest_path
 
@@ -491,14 +491,20 @@ def execute_approved_plan(
                     report.abort_reason = "사용자 중단"
                     continue
 
+                if notify_item_start:
+                    _emit_progress(item.rel_path, force=True)
+                else:
+                    last_ui_update = 0.0
+
                 # Re-verify target device identity before each item (catches disconnect/swap mid-run)
                 verify_target_identity(reg, dst_abs, current_identity=current_target_identity)
 
                 try:
-                    if item.status == "COPY":
+                    if item.status in ("COPY", "UPDATE"):
                         outcome = _execute_copy_or_update(
                             reg=reg,
-                            is_update=False,
+                            network_fast=network_fast,
+                            is_update=item.status == "UPDATE",
                             item=item,
                             jitem=jitem,
                             src_abs=src_abs,
@@ -510,25 +516,7 @@ def execute_approved_plan(
                             cancel_event=cancel_event,
                             free_fn=free_fn,
                             margin_bytes=space_safety_margin_bytes,
-                            on_bytes=lambda n: _bump_bytes(n),
-                            trigger_fault=_trigger_fault,
-                        )
-                    elif item.status == "UPDATE":
-                        outcome = _execute_copy_or_update(
-                            reg=reg,
-                            is_update=True,
-                            item=item,
-                            jitem=jitem,
-                            src_abs=src_abs,
-                            dst_abs=dst_abs,
-                            temp_job_dir=temp_job_dir,
-                            archive_job_dir=archive_job_dir,
-                            journal=journal,
-                            chunk_size=chunk_size,
-                            cancel_event=cancel_event,
-                            free_fn=free_fn,
-                            margin_bytes=space_safety_margin_bytes,
-                            on_bytes=lambda n: _bump_bytes(n),
+                            on_bytes=_bump_bytes,
                             trigger_fault=_trigger_fault,
                         )
                     elif item.status == "MOVE":
@@ -544,6 +532,7 @@ def execute_approved_plan(
                         )
                     elif item.status == "ARCHIVE":
                         outcome = _execute_archive(
+                            src_abs=src_abs,
                             reg=reg,
                             item=item,
                             jitem=jitem,
@@ -558,7 +547,8 @@ def execute_approved_plan(
                     else:
                         raise ValueError(f"지원하지 않는 실행 작업 유형: {item.status}")
 
-                    _write_item_record(reg, jitem)
+                    if not network_fast:
+                        _write_item_record(reg, jitem)
                     report.succeeded.append(outcome)
                     report.total_bytes_transferred += outcome.bytes_transferred
                     completed_count += 1
@@ -638,9 +628,10 @@ def execute_approved_plan(
                 journal.get_job_items(plan.job_id),
             )
             if record_path:
+                verify_target_identity(reg, dst_abs, current_identity=current_target_identity)
                 report.records_saved = _save_records(
                     record_path, source_ident, target_ident, src_abs, dst_abs, plan,
-                    report.succeeded + report.skipped_done,
+                    report.succeeded, network_fast,
                 )
             report.duration_s = time.perf_counter() - t_start
 
@@ -651,6 +642,7 @@ def _execute_copy_or_update(
     *,
     reg: TargetRegistration,
     is_update: bool,
+    network_fast: bool = False,
     item: ApprovedItem,
     jitem: JournalItem,
     src_abs: str,
@@ -727,9 +719,11 @@ def _execute_copy_or_update(
             chunk_size=chunk_size,
             expected_sha256=item.source_sha256,
             cancel_event=cancel_event,
-            on_bytes=on_bytes,
+            on_bytes=on_bytes, network_fast=network_fast,
         )
         temp_stat = os.lstat(temp_full)
+        if bytes_written != src_before.size or temp_stat.st_size != bytes_written:
+            raise RuntimeError(f"전송 크기 불일치: {item.rel_path}")
 
     # Verify source did not change during copy
     src_after = _lstat_meta(src_abs, item.rel_path)
@@ -751,6 +745,8 @@ def _execute_copy_or_update(
         actual_sha256=digest,
     )
     trigger_fault("after_verified", jitem)
+    if cancel_event is not None and cancel_event.is_set():
+        raise ExecutionAbortedError("사용자 중단 요청 (설치 직전)")
 
     archive_full: Optional[str] = None
     if is_update:
@@ -768,7 +764,8 @@ def _execute_copy_or_update(
 
         archive_full = unique_archive_path(archive_job_dir, item.rel_path)
         journal.update_item_state(jitem, JournalState.ARCHIVE_INTENT, archive_path=archive_full)
-        _write_item_record(reg, jitem)
+        if not network_fast:
+            _write_item_record(reg, jitem)
         trigger_fault("after_archive_intent", jitem)
 
         _move_no_overwrite(dst_full, archive_full, src_root=dst_abs, dst_root=reg.mgmt_dir)
@@ -777,7 +774,8 @@ def _execute_copy_or_update(
 
     # 5. Record INSTALL_INTENT and install verified temp file without overwriting
     journal.update_item_state(jitem, JournalState.INSTALL_INTENT)
-    _write_item_record(reg, jitem)
+    if not network_fast:
+        _write_item_record(reg, jitem)
     trigger_fault("after_install_intent", jitem)
 
     _move_no_overwrite(temp_full, dst_full, src_root=reg.mgmt_dir, dst_root=dst_abs)
@@ -797,7 +795,7 @@ def _execute_copy_or_update(
         action=item.status,
         rel_path=item.rel_path,
         state=JournalState.DONE.value,
-        message="완료 (임시 복사·fsync·SHA-256 검증 통과)",
+        message="완료 (전송 크기 확인)" if network_fast else "완료 (임시 복사·fsync·SHA-256 검증 통과)",
         bytes_transferred=bytes_written,
         sha256=digest,
         archive_path=archive_full,
@@ -861,6 +859,7 @@ def _execute_move(
 
 def _execute_archive(
     *,
+    src_abs: str,
     reg: TargetRegistration,
     item: ApprovedItem,
     jitem: JournalItem,
@@ -888,6 +887,8 @@ def _execute_archive(
         if digest != item.target_sha256:
             raise RuntimeError(f"격리 직전 해시 불일치: expected={item.target_sha256}, actual={digest}")
 
+    from .presence import require_absent
+    require_absent(src_abs, item.rel_path)
     archive_full = unique_archive_path(archive_job_dir, item.rel_path)
     journal.update_item_state(jitem, JournalState.ARCHIVE_INTENT, archive_path=archive_full)
     _write_item_record(reg, jitem)

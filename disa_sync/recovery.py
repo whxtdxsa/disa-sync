@@ -78,10 +78,21 @@ def _decide_and_maybe_apply(
     for managed in (item.temp_path, item.archive_path):
         if managed:
             assert_safe(reg.mgmt_dir, managed)
+    if item.temp_path:
+        assert_safe(reg.temp_root, item.temp_path)
+        assert_safe(os.path.join(reg.temp_root, item.job_id), item.temp_path)
+    if item.archive_path:
+        assert_safe(reg.archive_root, item.archive_path)
     final_exists = os.path.lexists(final_full)
     temp_exists = bool(item.temp_path and os.path.isfile(item.temp_path))
     archive_exists = bool(item.archive_path and os.path.isfile(item.archive_path))
     prev = item.state
+
+    def _install_verified() -> None:
+        _move_no_overwrite(item.temp_path, final_full, src_root=reg.mgmt_dir, dst_root=dst_abs)
+        journal.update_item_state(item, JournalState.INSTALLED)
+        _preserve_mtime(dst_abs, final_full, item.expected_src_mtime_ns)
+        journal.update_item_state(item, JournalState.DONE, actual_sha256=item.expected_sha256)
 
     def _finish(proposed: str, final_state: JournalState, reason: str, did_apply: bool) -> RecoveryDecision:
         if apply and not did_apply:
@@ -100,6 +111,31 @@ def _decide_and_maybe_apply(
         )
 
     if prev == JournalState.RECOVERY_REQUIRED.value:
+        # V3.1 could fail replacing a diagnostic JSON between archive and install.
+        error = item.error_message or ""
+        if ("WinError 183" in error and f"item-{item.item_index:06d}.json" in error
+                and item.action in ("COPY", "UPDATE") and item.expected_sha256):
+            if final_exists and _file_matches_hash(final_full, item.expected_sha256, chunk_size):
+                return _finish("MARK_DONE", JournalState.DONE, "설치 파일 SHA-256 일치 · 기록만 완료", False)
+            if item.action == "UPDATE" and final_exists and not archive_exists and item.archive_path:
+                meta = _lstat_meta(dst_abs, item.rel_path)
+                ok, _ = metadata_matches_expected(
+                    meta, expected_size=None, expected_mtime_ns=item.expected_dst_mtime_ns,
+                    expected_ctime_ns=item.expected_dst_ctime_ns, expected_file_id=item.expected_dst_file_id)
+                if ok and item.expected_dst_mtime_ns is not None and temp_exists:
+                    return _finish("MARK_CANCELLED", JournalState.CANCELLED,
+                                   "격리 전 중단 · 기존 대상과 임시 파일 보존 후 재비교", False)
+            if not final_exists and temp_exists and (item.action == "COPY" or archive_exists):
+                assert_safe(reg.temp_root, item.temp_path)
+                assert_safe(os.path.join(reg.temp_root, item.job_id), item.temp_path)
+                if item.archive_path:
+                    assert_safe(reg.archive_root, item.archive_path)
+                if _file_matches_hash(item.temp_path, item.expected_sha256, chunk_size):
+                    if apply:
+                        journal.update_item_state(item, JournalState.INSTALL_INTENT)
+                        _install_verified()
+                    return _finish("COMPLETE_INSTALL", JournalState.DONE,
+                                   "검증된 임시 파일을 빈 경로에 설치 · 보관본 유지", apply)
         return _finish(
             "RECOVERY_REQUIRED",
             JournalState.RECOVERY_REQUIRED,
@@ -199,10 +235,7 @@ def _decide_and_maybe_apply(
                 _move_no_overwrite(final_full, archive_full, src_root=dst_abs, dst_root=reg.mgmt_dir)
                 journal.update_item_state(item, JournalState.ARCHIVED)
                 journal.update_item_state(item, JournalState.INSTALL_INTENT)
-                _move_no_overwrite(item.temp_path, final_full, src_root=reg.mgmt_dir, dst_root=dst_abs)
-                journal.update_item_state(item, JournalState.INSTALLED)
-                _preserve_mtime(dst_abs, final_full, item.expected_src_mtime_ns)
-                journal.update_item_state(item, JournalState.DONE, actual_sha256=item.expected_sha256)
+                _install_verified()
                 return _finish("COMPLETE_INSTALL", JournalState.DONE, "격리 및 검증된 임시 파일 설치 완료", True)
             return _finish("COMPLETE_INSTALL", JournalState.DONE, "기존 대상 격리 후 검증된 임시 파일 설치 가능", False)
         else:
@@ -215,10 +248,7 @@ def _decide_and_maybe_apply(
                 )
             if apply:
                 journal.update_item_state(item, JournalState.INSTALL_INTENT)
-                _move_no_overwrite(item.temp_path, final_full, src_root=reg.mgmt_dir, dst_root=dst_abs)
-                journal.update_item_state(item, JournalState.INSTALLED)
-                _preserve_mtime(dst_abs, final_full, item.expected_src_mtime_ns)
-                journal.update_item_state(item, JournalState.DONE, actual_sha256=item.expected_sha256)
+                _install_verified()
                 return _finish("COMPLETE_INSTALL", JournalState.DONE, "검증된 임시 파일 설치 완료", True)
             return _finish("COMPLETE_INSTALL", JournalState.DONE, "검증된 임시 파일 설치 가능", False)
 
@@ -244,10 +274,7 @@ def _decide_and_maybe_apply(
             if apply:
                 journal.update_item_state(item, JournalState.ARCHIVED)
                 journal.update_item_state(item, JournalState.INSTALL_INTENT)
-                _move_no_overwrite(item.temp_path, final_full, src_root=reg.mgmt_dir, dst_root=dst_abs)
-                journal.update_item_state(item, JournalState.INSTALLED)
-                _preserve_mtime(dst_abs, final_full, item.expected_src_mtime_ns)
-                journal.update_item_state(item, JournalState.DONE, actual_sha256=item.expected_sha256)
+                _install_verified()
                 return _finish("COMPLETE_INSTALL", JournalState.DONE, "격리 완료 확인 후 검증된 새 파일 설치 완료", True)
             return _finish("COMPLETE_INSTALL", JournalState.DONE, "격리 완료 확인, 검증된 새 파일 설치 가능", False)
         if apply:
@@ -267,10 +294,7 @@ def _decide_and_maybe_apply(
         if temp_exists and _file_matches_hash(item.temp_path, item.expected_sha256, chunk_size):
             if apply:
                 journal.update_item_state(item, JournalState.INSTALL_INTENT)
-                _move_no_overwrite(item.temp_path, final_full, src_root=reg.mgmt_dir, dst_root=dst_abs)
-                journal.update_item_state(item, JournalState.INSTALLED)
-                _preserve_mtime(dst_abs, final_full, item.expected_src_mtime_ns)
-                journal.update_item_state(item, JournalState.DONE, actual_sha256=item.expected_sha256)
+                _install_verified()
                 return _finish("COMPLETE_INSTALL", JournalState.DONE, "검증된 임시 파일 설치 완료", True)
             return _finish("COMPLETE_INSTALL", JournalState.DONE, "검증된 임시 파일 설치 가능", False)
         if archive_exists:
@@ -302,10 +326,7 @@ def _decide_and_maybe_apply(
             )
         if temp_exists and _file_matches_hash(item.temp_path, item.expected_sha256, chunk_size):
             if apply:
-                _move_no_overwrite(item.temp_path, final_full, src_root=reg.mgmt_dir, dst_root=dst_abs)
-                journal.update_item_state(item, JournalState.INSTALLED)
-                _preserve_mtime(dst_abs, final_full, item.expected_src_mtime_ns)
-                journal.update_item_state(item, JournalState.DONE, actual_sha256=item.expected_sha256)
+                _install_verified()
                 return _finish("COMPLETE_INSTALL", JournalState.DONE, "임시 파일에서 최종 설치 완료", True)
             return _finish("COMPLETE_INSTALL", JournalState.DONE, "임시 파일 검증됨 — 설치 완료 가능", False)
         if is_update and archive_exists:
@@ -344,6 +365,9 @@ def recover_unfinished_jobs(
     *,
     job_id: Optional[str] = None,
     apply: bool = False,
+    records_only: bool = False,
+    progress_callback=None,
+    selected=None,
     chunk_size: int = DEFAULT_HASH_CHUNK_SIZE,
     current_target_identity: Optional[DeviceIdentity] = None,
 ) -> RecoveryReport:
@@ -355,17 +379,41 @@ def recover_unfinished_jobs(
     with TargetLock(reg, f"recover-{job_id or 'all'}"):
         journal.open()
         unfinished = journal.get_unfinished_items(reg.target_id, job_id=job_id)
+        holds = journal.holds()
+        unfinished = [r for r in unfinished if
+                      ((r.job_id, r.item_index) in selected if selected is not None else
+                       not apply or (r.job_id, r.item_index) not in holds)]
+        if apply and unfinished:
+            reg.prepare_logs()
         touched_jobs: set[str] = set()
-        for item in unfinished:
+        for index, item in enumerate(unfinished):
+            if progress_callback:
+                progress_callback(("미완료 작업 점검", item.rel_path, index, len(unfinished), 0, 0, 0))
             try:
-                decision = _decide_and_maybe_apply(
-                    item,
-                    reg,
-                    journal,
-                    apply=apply,
-                    chunk_size=chunk_size,
-                )
-            except UnsafePathError as exc:
+                if apply:
+                    verify_target_identity(reg, reg.target_root, current_identity=current_target_identity)
+                if records_only and item.action == "COPY" and item.state == "FAILED" and not item.archive_path:
+                    # A failed COPY has no original target to restore. Do not follow stale temp paths.
+                    reason = "실패한 복사 기록 취소 · 파일 보존, 다음 비교에서 재확인"
+                    if apply:
+                        journal.update_item_state(item, JournalState.CANCELLED, error_message=reason)
+                    decision = RecoveryDecision(
+                        job_id=item.job_id, item_index=item.item_index, action=item.action,
+                        rel_path=item.rel_path, previous_state="FAILED", proposed_action="MARK_CANCELLED",
+                        result_state=item.state, applied=apply, reason=reason)
+                else:
+                    decision = _decide_and_maybe_apply(
+                        item, reg, journal, apply=apply and not records_only, chunk_size=chunk_size)
+                    if records_only and apply:
+                        if decision.proposed_action in ("MARK_CANCELLED", "MARK_DONE"):
+                            state = JournalState.DONE if decision.proposed_action == "MARK_DONE" else JournalState.CANCELLED
+                            journal.update_item_state(item, state, error_message=decision.reason)
+                            decision.applied = True
+                            decision.result_state = state.value
+                        else:
+                            decision.proposed_action = "RECOVERY_REQUIRED"
+                            decision.reason = "기록 정리 제외 · " + decision.reason
+            except (UnsafePathError, OSError) as exc:
                 # Leave the journal state untouched so recovery can resume once the link is removed.
                 decision = RecoveryDecision(
                     job_id=item.job_id,
@@ -379,9 +427,12 @@ def recover_unfinished_jobs(
                     reason=str(exc),
                 )
             if decision.applied:
+                if item.state in ("DONE", "CANCELLED"):
+                    journal.hold(item, False)
                 _write_item_record(reg, item)
             report.decisions.append(decision)
-            touched_jobs.add(item.job_id)
+            if decision.applied:
+                touched_jobs.add(item.job_id)
 
         if apply:
             for jid in touched_jobs:

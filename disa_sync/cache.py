@@ -238,6 +238,13 @@ class HashCache:
             (source.device_id, _device_root_key(source), target.device_id, _device_root_key(target))
         )
 
+    def records_for_pair(self, source, target):
+        key = self._pair_key(source, target)
+        if key is None or self._conn is None:
+            return {}
+        rows = self._conn.execute("SELECT * FROM sync_record WHERE pair_key=?", (key,))
+        return {row["rel_path"]: row for row in rows}
+
     def get_record(
         self, source: DeviceIdentity, target: DeviceIdentity, rel_path: str
     ) -> Optional[sqlite3.Row]:
@@ -279,7 +286,7 @@ class HashCache:
             return
         suffix = "|" + "|".join((target.device_id, _device_root_key(target)))
         self._conn.execute(
-            "UPDATE sync_record SET sha256 = '' WHERE rel_path = ? AND substr(pair_key, ?) = ?",
+            "UPDATE sync_record SET sha256 = '', assumed = 0 WHERE rel_path = ? AND substr(pair_key, ?) = ?",
             (rel_path, -len(suffix), suffix),
         )
         self._conn.commit()

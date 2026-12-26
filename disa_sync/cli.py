@@ -76,6 +76,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_plan.add_argument("--no-cache", action="store_true", help="해시 캐시·동기화 기록 비활성화")
     p_plan.add_argument("--move-detection", choices=MOVE_DETECTION_MODES, default="smart", help="이동 찾기 (기본: smart)")
     p_plan.add_argument("--media-by-size", action="store_true", help="사진·영상은 이름·크기만 비교")
+    p_plan.add_argument("--operation", choices=["legacy", "changes", "overwrite", "mirror"], default="legacy")
     p_plan.add_argument("--remote", action="store_true", help="원격 모드: 비교 때 대상 파일 내용을 읽지 않음")
     p_plan.add_argument("--workers", type=int, default=DEFAULT_WORKERS, help="동시 읽기 수 (외장 HDD는 1)")
     p_plan.add_argument("--cache-path", default=None, help="외부 SQLite 캐시 파일 경로")
@@ -110,6 +111,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_app.add_argument("--no-cache", action="store_true")
     p_app.add_argument("--move-detection", choices=MOVE_DETECTION_MODES, default="smart")
     p_app.add_argument("--media-by-size", action="store_true")
+    p_app.add_argument("--operation", choices=["legacy", "changes", "overwrite", "mirror"], default="legacy")
     p_app.add_argument("--remote", action="store_true", help="원격 모드")
     p_app.add_argument("--workers", type=int, default=DEFAULT_WORKERS)
     p_app.add_argument("--cache-path", default=None)
@@ -160,7 +162,7 @@ def _build_parser() -> argparse.ArgumentParser:
     # V1.0 gui subcommand
     sub.add_parser("gui", help="tkinter 데스크톱 GUI 실행")
 
-    # V2.0 targets subcommand
+    # V3.0 targets subcommand
     p_tgts = sub.add_parser("targets", help="다중 대상 카탈로그 관리")
     tgt_sub = p_tgts.add_subparsers(dest="targets_action", required=True)
     p_tlist = tgt_sub.add_parser("list", help="등록된 대상 목록 및 연결 상태 조회")
@@ -175,7 +177,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_trem.add_argument("--target-id", required=True, help="제거할 target_id")
     p_trem.add_argument("--catalog-path", default=None, help="대상 카탈로그 JSON 경로")
 
-    # V2.0 history subcommand
+    # V3.0 history subcommand
     p_hist = sub.add_parser("history", help="SQLite 저널 작업 이력 조회")
     hist_sub = p_hist.add_subparsers(dest="history_action", required=True)
     p_hlist = hist_sub.add_parser("list", help="작업 이력 목록 조회")
@@ -314,7 +316,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 mass_change_threshold=args.mass_change_threshold,
                 move_detection=args.move_detection,
                 workers=args.workers,
-                remote_mode=args.remote,
+                remote_mode=args.remote, operation=args.operation,
                 media_by_size=args.media_by_size,
             )
             if args.ai_summary:
@@ -352,6 +354,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             plan = build_plan(
                 args.source,
                 args.target,
+                registration=reg,
                 mode=CompareMode(args.mode),
                 exclusions=excl,
                 mtime_tolerance_override_ns=args.mtime_tolerance_ns,
@@ -360,7 +363,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 mass_change_threshold=args.mass_change_threshold,
                 move_detection=args.move_detection,
                 workers=args.workers,
-                remote_mode=args.remote,
+                remote_mode=args.remote, operation=args.operation,
                 media_by_size=args.media_by_size,
             )
             approved_plan = create_approved_plan(

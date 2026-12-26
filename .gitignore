@@ -1,3 +1,11 @@
+__pycache__/
+*.pyc
+*.pyo
+.venv/
 build/
 dist/
-__pycache__/
+release/
+*.log
+*.sqlite3
+*.db
+.env

@@ -132,7 +132,7 @@ class TestV20MultiTargetAndHistory(unittest.TestCase):
         self.assertTrue((root / "scripts" / "build_exe.py").is_file())
         self.assertEqual(launcher.main(["scan", str(self.src)]), 0)
 
-    def test_gui_v20_five_tabs_smoke(self) -> None:
+    def test_gui_v30_three_tabs_smoke(self) -> None:
         try:
             root = tk.Tk()
         except tk.TclError as exc:
@@ -152,9 +152,9 @@ class TestV20MultiTargetAndHistory(unittest.TestCase):
                 journal_path=self.journal_db,
                 cache_path=self.cache_db,
             )
-            self.assertEqual(len(app.notebook.tabs()), 5)
-            app._refresh_targets_list()
-            self.assertEqual(len(app.tree_targets.get_children()), 1)
+            self.assertEqual(len(app.notebook.tabs()), 3)
+            self.assertFalse(hasattr(app, "tab_targets"))
+            self.assertEqual(len(app.target_catalog.list_targets()), 1)
             app._refresh_history_list()
             self.assertEqual(len(app.tree_jobs.get_children()), 0)
         finally:

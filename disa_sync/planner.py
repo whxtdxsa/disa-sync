@@ -46,13 +46,20 @@ def build_plan(
     move_detection: str = "smart",
     workers: int = DEFAULT_WORKERS,
     remote_mode: bool = False,
+    registration=None,
+    operation: str = "legacy",
     media_by_size: bool = False,
+    unfinished=(),
 ) -> SyncPlan:
     """Create a read-only V0.1 SyncPlan without writing to source or target."""
     t_total_start = time.perf_counter()
     progress = ScanProgress(progress_callback, cancel_event)
     progress.emit("경로 및 장치 확인", force=True)
 
+    if operation not in ("legacy", "changes", "overwrite", "mirror"):
+        raise ValueError("잘못된 작업 방식")
+    if operation in ("changes", "overwrite"):
+        move_detection = "off"
     remote_mode = remote_mode and mode == CompareMode.FAST  # 정밀 비교가 우선
     if remote_mode:
         use_cache = True  # 동기화 기록 없이는 원격 모드를 쓸 수 없다
@@ -90,6 +97,15 @@ def build_plan(
     target_backend.scan_side = "대상"
     src_ident = source_backend.identity()
     dst_ident = target_backend.identity()
+    from .ipdisk import BoundTarget, resolve
+    from .registry import verify_target_identity
+    if not phone and registration is None:
+        from .ipdisk import pin_path
+        if pin_path(dst_abs).is_file():
+            from .registry import default_mgmt_root
+            registration = resolve(dst_abs, default_mgmt_root(dst_abs), None)
+    if isinstance(registration, BoundTarget):
+        dst_ident = verify_target_identity(registration, dst_abs, current_identity=dst_ident)
 
     if remote_mode and not (src_ident.identity_certain and dst_ident.identity_certain):
         raise ValueError("저장장치를 식별할 수 없어 원격 모드를 쓸 수 없습니다. 원격 모드를 끄고 비교하세요.")
@@ -119,6 +135,8 @@ def build_plan(
         workers=workers,
     )
 
+    if isinstance(registration, BoundTarget):
+        target_scan.device = verify_target_identity(registration, dst_abs)
     progress.emit("비교 및 캐시 확인", force=True)
     cache_obj: Optional[HashCache] = None
     if record_path is not None:
@@ -137,14 +155,24 @@ def build_plan(
             progress=progress,
             move_detection=move_detection,
             workers=workers,
-            remote_mode=remote_mode,
+            operation=operation, remote_mode=remote_mode,
             media_by_size=media_by_size,
         )
     finally:
         if cache_obj is not None:
             cache_obj.close()
 
+    progress.emit("결과 생성", force=True)
     t_plan_start = time.perf_counter()
+    from dataclasses import replace
+    if operation in ("changes", "overwrite"):
+        items = [it for it in items if it.status != ActionStatus.ARCHIVE]
+    elif operation == "mirror":
+        items = [replace(it, selected=True, reason="원본과 맞추기 · 대상 전용 파일 보관") if it.status == ActionStatus.ARCHIVE else it for it in items]
+    if unfinished:
+        from .pending import protected
+        blocked = protected(unfinished)
+        items = [it for it in items if not blocked(it)]
     counts = Counter(item.status.value for item in items)
     counts_by_status = {status.value: counts.get(status.value, 0) for status in ActionStatus}
 
@@ -212,6 +240,9 @@ def build_plan(
     if not src_ident.identity_certain or not dst_ident.identity_certain:
         warnings.append("장치 식별 정보가 불확실합니다. 캐시 재사용이 제한됩니다.")
 
+    changed = sum(it.comparison_basis == "target_changed" for it in items)
+    if changed:
+        warnings.append(f"원격 모드: 대상 변경 {changed}건은 직접 선택해야 합니다.")
     assumed = sum(1 for item in items if item.comparison_basis == "size_assumed")
     if assumed:
         warnings.append(f"원격 모드: 파일 {assumed}개는 내용 확인 없이 크기만으로 '동일' 처리했습니다.")

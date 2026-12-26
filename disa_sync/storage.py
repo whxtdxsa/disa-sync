@@ -139,7 +139,7 @@ class LocalBackend(StorageBackend):
         with os.scandir(target_dir) as it:
             for entry in it:
                 if self.scan_progress:
-                    self.scan_progress.emit(self.scan_side + " 스캔", rel_dir or ".")
+                    self.scan_progress.check()
                 entry_rel = f"{rel_dir}/{entry.name}" if rel_dir else entry.name
                 is_link = entry.is_symlink()
                 st = entry.stat(follow_symlinks=False)
@@ -151,6 +151,8 @@ class LocalBackend(StorageBackend):
         return stat_to_metadata(rel_path, st, is_symlink=stat.S_ISLNK(st.st_mode))
 
     def hash(self, rel_path: str) -> tuple[str, FileMetadata]:
+        if self.scan_progress:
+            self.scan_progress.check()
         full = self._full_path(rel_path)
         before_st = os.lstat(full)
         before_meta = stat_to_metadata(rel_path, before_st, is_symlink=stat.S_ISLNK(before_st.st_mode))

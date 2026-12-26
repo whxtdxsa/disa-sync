@@ -42,8 +42,16 @@ class SafeFsTest(unittest.TestCase):
         self.assertEqual(lstat.call_count, 4)
         self.assertEqual(self.held, [])
 
+    def create_dir_link(self):
+        try:
+            os.symlink(self.outside, self.root / "a" / "dirlink", target_is_directory=True)
+        except OSError as exc:
+            if getattr(exc, "winerror", None) == 1314:
+                self.skipTest("Windows 심볼릭 링크 생성 권한 필요")
+            raise
+
     def test_links_are_blocked_at_every_position(self) -> None:
-        os.symlink(self.outside, self.root / "a" / "dirlink")
+        self.create_dir_link()
         os.symlink(self.outside / "f", self.root / "a" / "b" / "leaf")
         os.symlink(self.tmp / "nowhere", self.root / "a" / "broken")
         for parts in (("a", "dirlink", "f"), ("a", "b", "leaf"), ("a", "broken", "f")):
@@ -53,7 +61,7 @@ class SafeFsTest(unittest.TestCase):
             self.assertEqual(self.held, [])
 
     def test_makedirs_never_passes_through_a_link(self) -> None:
-        os.symlink(self.outside, self.root / "a" / "dirlink")
+        self.create_dir_link()
         with self.assertRaises(safe_fs.UnsafePathError):
             safe_fs.safe_makedirs(str(self.root), str(self.root / "a" / "dirlink" / "new"))
         self.assertFalse((self.outside / "new").exists())

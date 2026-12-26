@@ -257,7 +257,7 @@ class TestV20MissingScenarios(unittest.TestCase):
 
         def _disconnect_after_first(prog) -> None:
             # Fires after a.txt is fully DONE, i.e. between two items.
-            if prog.current_rel_path == "a.txt" and self.dst.exists():
+            if prog.completed_files == 1 and prog.current_rel_path == "a.txt" and self.dst.exists():
                 os.rename(self.dst, disconnected_path)
 
         try:
@@ -323,6 +323,27 @@ class TestV20MissingScenarios(unittest.TestCase):
             recover_unfinished_jobs(self.reg, j, job_id=ap.job_id, apply=True)
         self.assertEqual((self.dst / "u.bin").read_bytes(), b"new-content")
 
+    def test_fast_short_read_preserves_target(self):
+        _write(self.src / "a", b"new content", 1700000100000000000)
+        _write(self.dst / "a", b"old", 1700000000000000000)
+        plan = self._approve()
+        events = []
+
+        def short_copy(src, temp, **kwargs):
+            Path(temp).write_bytes(b"new")
+            return "0" * 64, 3
+
+        with DurableJournal(self.journal_db) as journal, mock.patch(
+            "disa_sync.executor._copy_stream_and_verify", side_effect=short_copy
+        ):
+            report = execute_approved_plan(
+                plan, self.reg, journal, network_fast=True,
+                progress_callback=events.append, notify_item_start=True,
+            )
+        self.assertEqual(events[0].current_rel_path, "a")
+        self.assertEqual(len(report.failed), 1)
+        self.assertEqual((self.dst / "a").read_bytes(), b"old")
+
     # 5. Interruption during chunked copy
     def test_cancel_during_chunked_copy_writes_partial_temp_and_preserves_target(self) -> None:
         ts1 = 1_700_000_000_000_000_000
@@ -336,6 +357,7 @@ class TestV20MissingScenarios(unittest.TestCase):
         seen_bytes: list[int] = []
 
         def _on_progress(prog) -> None:
+            self.assertEqual(prog.current_rel_path, "big.bin")
             seen_bytes.append(prog.transferred_bytes)
             if prog.transferred_bytes >= 1024:
                 cancel.set()
