@@ -280,6 +280,16 @@ class HashCache:
         if self._conn is not None and key is not None:
             self._write_record(key, rel_path, -1, -1, -1, -1, "", False)
 
+    def invalidate_target(self, target: DeviceIdentity) -> None:
+        """Discard only this mount's cached hashes and previous comparisons."""
+        root = _device_root_key(target)
+        suffix = "|" + target.device_id + "|" + root
+        with self._conn:
+            self._conn.execute("DELETE FROM hash_cache WHERE device_id=? AND root_key=?",
+                               (target.device_id, root))
+            self._conn.execute("DELETE FROM sync_record WHERE substr(pair_key, ?)=?",
+                               (-len(suffix), suffix))
+
     def mark_target_different(self, target: DeviceIdentity, rel_path: str) -> None:
         """원본과 무관하게 대상 파일이 바뀐 경우 (아카이브 복원)."""
         if self._conn is None:

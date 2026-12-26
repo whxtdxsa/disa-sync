@@ -74,7 +74,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help="수정일 허용오차 직접 지정 (나노초 단위, 미지정 시 파일시스템 자동 감지)",
     )
     p_plan.add_argument("--no-cache", action="store_true", help="해시 캐시·동기화 기록 비활성화")
-    p_plan.add_argument("--move-detection", choices=MOVE_DETECTION_MODES, default="smart", help="이동 찾기 (기본: smart)")
+    p_plan.add_argument("--move-detection", choices=MOVE_DETECTION_MODES, default=None, help="이동 찾기 (빠른 비교 smart, 정밀·원격 off)")
     p_plan.add_argument("--media-by-size", action="store_true", help="사진·영상은 이름·크기만 비교")
     p_plan.add_argument("--operation", choices=["legacy", "changes", "overwrite", "mirror"], default="legacy")
     p_plan.add_argument("--remote", action="store_true", help="원격 모드: 비교 때 대상 파일 내용을 읽지 않음")
@@ -109,7 +109,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_app.add_argument("--exclude-ext", action="append", default=[])
     p_app.add_argument("--mtime-tolerance-ns", type=int, default=None)
     p_app.add_argument("--no-cache", action="store_true")
-    p_app.add_argument("--move-detection", choices=MOVE_DETECTION_MODES, default="smart")
+    p_app.add_argument("--move-detection", choices=MOVE_DETECTION_MODES, default=None)
     p_app.add_argument("--media-by-size", action="store_true")
     p_app.add_argument("--operation", choices=["legacy", "changes", "overwrite", "mirror"], default="legacy")
     p_app.add_argument("--remote", action="store_true", help="원격 모드")
@@ -205,6 +205,8 @@ def _make_exclusions(dirs: list[str], exts: list[str]) -> ExclusionConfig:
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
+    if hasattr(args, "move_detection") and args.move_detection is None:
+        args.move_detection = "off" if args.remote or args.mode == "accurate" else "smart"
 
     try:
         if args.command == "gui":

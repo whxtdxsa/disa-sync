@@ -11,6 +11,7 @@ class SimpleOptions(unittest.TestCase):
         for mode, keyword in [("remote","NAS"), ("fast","외장하드"), ("accurate","내용")]:
             a.var_method.set(mode)
             a._apply_method()
+            self.assertEqual(a._move_key, "smart" if mode == "fast" else "off")
             self.assertIn(keyword,a.var_method_hint.get())
             self.assertEqual(a.skip_verify.instate(["disabled"]),mode!="remote")
         a.var_method.set("fast")

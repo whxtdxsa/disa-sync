@@ -54,7 +54,9 @@ def move_labels(method: str) -> dict[str, str]:
     """비교 방식에 따라 의미가 있는 이동 찾기 선택지만 돌려준다."""
     if method == "fast":
         return {"smart": "유력 후보만 (권장)", "full": "같은 크기 후보 전체", "off": "끄기"}
-    return {"smart": "켬(권장)", "off": "끄기"}
+    if method == "accurate":
+        return {"off": "끄기 (권장)", "smart": "유력 후보만", "full": "같은 크기 후보 전체"}
+    return {"off": "끄기 (권장)", "smart": "유력 후보만"}
 
 
 def move_hint(method, key):
@@ -62,7 +64,7 @@ def move_hint(method, key):
         return "이동한 파일을 찾지 않습니다. 경로가 바뀐 파일은 새 파일로 복사합니다."
     if method == "remote":
         return "이름·크기·수정일과 이전 기록으로 이동 후보를 찾습니다. NAS 파일을 전부 읽지 않습니다."
-    if method == "accurate" or key == "full":
+    if key == "full":
         return "크기가 같은 후보를 모두 비교해 이름과 수정일이 함께 바뀐 파일도 찾습니다. 시간이 더 걸립니다."
     return "이름이나 수정일이 같거나 기록이 있는 후보 위주로 찾습니다. 이름과 날짜가 모두 바뀌면 놓칠 수 있습니다."
 

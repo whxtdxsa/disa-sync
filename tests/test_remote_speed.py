@@ -82,6 +82,41 @@ class RemoteSpeedTest(unittest.TestCase):
         _write(self.dst / "a.bin", b"c" * 1000, TS + 7 * 10**12)
         self.assertEqual(self.statuses(self.plan())["a.bin"], ActionStatus.UPDATE)
 
+    def test_accurate_refreshes_only_for_subsequent_fast_scan(self):
+        _write(self.src / "new", b"abc")
+        _write(self.dst / "old", b"abc")
+        for _ in range(2):
+            scan = self.plan(mode=CompareMode.ACCURATE, move_detection="full")
+            self.assertEqual(scan.timing.files_hashed, 2)
+            self.assertEqual(scan.timing.cache_hits, 0)
+        fast = self.plan(mode=CompareMode.FAST, move_detection="full")
+        self.assertEqual(fast.timing.cache_hits, 2)
+        self.assertEqual(fast.timing.files_hashed, 0)
+        self.assertEqual(fast.items[0].status, ActionStatus.MOVE)
+        _write(self.src / "new", b"xyz", TS + 10**13)
+        changed = self.plan(mode=CompareMode.FAST, move_detection="full")
+        self.assertEqual(changed.timing.files_hashed, 1)
+        self.assertNotIn(ActionStatus.MOVE, [item.status for item in changed.items])
+
+    def test_accurate_parallel_reads_and_optional_moves(self):
+        import threading
+        from disa_sync.storage import LocalBackend
+        for i in range(3):
+            _write(self.src / f"new{i}", b"x" * (i+1))
+            _write(self.dst / f"old{i}", b"x" * (i+1))
+        _write(self.src / "same", b"abcd")
+        _write(self.dst / "same", b"abcd")
+        original = LocalBackend.hash
+        barrier = threading.Barrier(2, timeout=5)
+        def paired(backend, path):
+            if path in ("same", "new0", "old0"):
+                barrier.wait()
+            return original(backend, path)
+        with mock.patch.object(LocalBackend, "hash", paired):
+            for mode, count in (("off", 2), ("full", 8)):
+                plan = self.plan(mode=CompareMode.ACCURATE, workers=2, move_detection=mode)
+                self.assertEqual(plan.timing.files_hashed, count)
+
     def test_accurate_mode_ignores_record(self) -> None:
         _write(self.src / "a.bin", b"a" * 1000)
         _write(self.dst / "a.bin", b"a" * 1000, TS + 10**12)

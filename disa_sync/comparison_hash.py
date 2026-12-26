@@ -125,10 +125,11 @@ class _HashHelper:
     def _store(self, side: str, meta: FileMetadata, digest: str, verified: FileMetadata) -> None:
         self.files_hashed += 1
         self.bytes_hashed += verified.size
-        if self._cache is not None:
+        # Accurate scans refresh the fast cache but never read it.
+        if self._records is not None:
             # 조회는 스캔(목록) 메타로 하므로 저장도 같은 값으로 해야 다음에 맞는다.
             key_meta = meta if _same_state(meta, verified) else verified
-            self._cache.put(self._scans[side].device, key_meta, self._tolerance_ns, digest)
+            self._records.put(self._scans[side].device, key_meta, self._tolerance_ns, digest)
         self._memo[(side, meta.rel_path)] = (digest, False, verified)
 
     def prefetch(self, wanted: list[tuple[str, FileMetadata]]) -> None:
@@ -167,17 +168,17 @@ class _HashHelper:
                 done, _ = wait(futures, timeout=.15, return_when=FIRST_COMPLETED)
                 if not done:
                     continue
-                future = done.pop()
-                side, meta = futures.pop(future)
-                exc = future.exception()
-                if exc is None:
-                    self._store(side, meta, *future.result())
-                elif isinstance(exc, (FileChangedDuringReadError, OSError)):
-                    self._errors[(side, meta.rel_path)] = exc
-                else:
-                    raise exc  # 중단(ScanCancelled) 등
-                if self._progress:
-                    self._progress.file_done()
+                for future in done:
+                    side, meta = futures.pop(future)
+                    exc = future.exception()
+                    if exc is None:
+                        self._store(side, meta, *future.result())
+                    elif isinstance(exc, (FileChangedDuringReadError, OSError)):
+                        self._errors[(side, meta.rel_path)] = exc
+                    else:
+                        raise exc  # 중단(ScanCancelled) 등
+                    if self._progress:
+                        self._progress.file_done()
         finally:
             pool.shutdown(wait=True, cancel_futures=True)
             self.hash_s += time.perf_counter() - started

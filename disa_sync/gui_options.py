@@ -204,8 +204,9 @@ class SyncOptions:
         """비교 방식에 맞춰 이동 찾기 선택지와 캐시 체크박스를 바꾼다."""
         method = self.var_method.get()
         labels = move_labels(method)
-        if self._move_key not in labels:
-            self._move_key = "smart"
+        if self._move_key not in labels or (getattr(self, "_last_method", None) != method):
+            self._move_key = "smart" if method == "fast" else "off"
+        self._last_method = method
         self.cmb_move["values"] = list(labels.values())
         self.var_move.set(labels[self._move_key])
         self.var_method_hint.set(METHOD_HINTS[method])
@@ -258,6 +259,7 @@ class SyncOptions:
         self.var_excl_dirs.set(", ".join(prof.excluded_dirs))
         self.var_excl_exts.set(", ".join(prof.excluded_extensions))
         self.var_use_cache.set(prof.use_cache)
+        self._last_method = self.var_method.get()
         self._move_key = prof.move_detection
         self.var_media.set(prof.media_by_size)
         self._apply_method()

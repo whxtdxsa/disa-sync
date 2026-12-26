@@ -3,7 +3,7 @@ from __future__ import annotations
 import queue
 import threading
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 from typing import Optional
 from . import adb
 from .approval import PlanApprovalError, create_approved_plan
@@ -28,6 +28,57 @@ from .gui_options import SyncOptions
 from .gui_phone import PhoneControls
 from .gui_recovery import RecoveryControls
 from .gui_history import ArchiveHistoryControls
+
+
+class ScanMethodDialog(simpledialog.Dialog):
+    def body(self, master):
+        ttk.Label(master, text="정밀 비교는 같은 크기의 대상 파일도 읽으므로 시간이 오래 걸릴 수 있습니다.",
+                  wraplength=400, justify="left").pack(padx=14, pady=12)
+        self.first = ttk.Button(master, text="정밀 비교 계속", default="active", padding=6,
+                                command=lambda: self.choose("accurate"))
+        return self.first
+
+    def buttonbox(self):
+        row = self.first.master
+        self.first.pack(side="left", padx=5, pady=8)
+        for label, value in (("원격 비교로 전환", "remote"), ("취소", None)):
+            ttk.Button(row, text=label, padding=6, command=lambda v=value: self.choose(v)).pack(
+                side="left", padx=5, pady=8)
+        self.bind("<Escape>", self.cancel)
+        self.bind("<Return>", self.activate)
+
+    def activate(self, event):
+        if isinstance(event.widget, ttk.Button):
+            event.widget.invoke()
+        else:
+            self.first.invoke()
+        return "break"
+
+    def choose(self, method):
+        self.result = method
+        self.cancel()
+
+
+class RegistrationDialog(simpledialog.Dialog):
+    def __init__(self, parent, text):
+        self.text = text
+        super().__init__(parent, "ipDISK 등록 정보 복구")
+
+    def body(self, master):
+        ttk.Label(master, text=self.text, wraplength=460, justify="left").pack(padx=16, pady=12)
+
+    def buttonbox(self):
+        row = ttk.Frame(self)
+        row.pack(pady=12)
+        for label, action in (("기존 등록 복원", "restore"), ("새 대상으로 등록", "new"), ("취소", None)):
+            button = ttk.Button(row, text=label, command=lambda a=action: self.choose(a))
+            button.pack(side="left", padx=5)
+        self.bind("<Escape>", self.cancel)
+        self.initial_focus = button
+
+    def choose(self, action):
+        self.result = action
+        self.cancel()
 
 
 class DisaSyncApp(DesktopTools, SyncOptions, PhoneControls, RecoveryControls, ArchiveHistoryControls):
@@ -222,7 +273,7 @@ class DisaSyncApp(DesktopTools, SyncOptions, PhoneControls, RecoveryControls, Ar
         else:
             completed(result)
 
-    def _start_scan(self) -> None:
+    def _start_scan(self, *, recovered=False) -> None:
         if self._worker_running:
             return
         src = self.var_source.get().strip()
@@ -240,13 +291,11 @@ class DisaSyncApp(DesktopTools, SyncOptions, PhoneControls, RecoveryControls, Ar
             operation = OPERATIONS[self.var_operation.get()]
             self.last_sync = "없음"
             media_by_size = self.var_media.get() and self.var_method.get() == "fast"
-            if mode == CompareMode.ACCURATE and (dst.upper().startswith(("Z:", "\\\\")) or adb.is_adb_target(dst)):
-                choice = messagebox.askyesnocancel("원격 드라이브 정밀 비교",
-                    "정밀 비교는 같은 크기의 대상 파일도 읽어 시간이 오래 걸릴 수 있습니다.\n\n"
-                    "예 · 원격 비교로 전환\n아니요 · 정밀 비교 계속\n취소 · 스캔 취소")
+            if not recovered and mode == CompareMode.ACCURATE and (dst.upper().startswith(("Z:", "\\\\")) or adb.is_adb_target(dst)):
+                choice = ScanMethodDialog(self.root, "정밀 비교 확인").result
                 if choice is None:
                     return
-                if choice:
+                if choice == "remote":
                     self.var_method.set("remote")
                     self._move_key = "off"
                     self._apply_method()
@@ -289,8 +338,24 @@ class DisaSyncApp(DesktopTools, SyncOptions, PhoneControls, RecoveryControls, Ar
                         repair(_Phone(backend), pending)
                         session.can_detach = True
                 else:
+                    from .ipdisk import MissingRegistration, recover_registration
                     try:
                         existing = self._resolve_registration(snapshot, session)
+                    except MissingRegistration as missing:
+                        share = missing.bound.share or "서버 정보 없음 · ipDISK 앱에서 직접 확인하세요."
+                        action = session.ask("ipDISK 등록 복구",
+                            f"대상: {dst}\n공유: {share}\n기존 ID: {missing.bound.target_id}\n\n"
+                            "target.json이 없습니다. 연결 상태와 서버를 확인하세요. 기존과 같은 저장소일 때만 복원하세요. "
+                            "새 대상으로 등록하면 새 ID를 발급합니다.\n\n"
+                            "삭제된 보관 파일과 임시 파일은 복원되지 않습니다. 기존 등록 복원 시 PC 비교 기록과 선택한 비교 방식을 유지합니다. 새 등록 시에는 대상 비교 기록을 초기화하고 정밀 비교합니다.",
+                            registration=True)
+                        if not action:
+                            raise ScanCancelled()
+                        session.can_detach = False
+                        session.check()
+                        reg = recover_registration(missing, src, self.target_catalog, self.cache_path, action)
+                        self._events.put(("scan_result", (session, "registered", (reg, action))))
+                        return
                     except TargetVerificationError as exc:
                         if "미등록" not in str(exc) and "찾을 수 없습니다" not in str(exc):
                             raise
@@ -351,6 +416,15 @@ class DisaSyncApp(DesktopTools, SyncOptions, PhoneControls, RecoveryControls, Ar
             return
         if self._settings() != self._scan_config:
             self.var_progress_text.set("설정 변경 · 다시 비교하세요.")
+            return
+        if kind == "registered":
+            reg, action = data
+            self.var_target_id.set(reg.target_id)
+            if action == "new":
+                self.var_method.set("accurate")
+                self._move_key = "off"
+                self._apply_method()
+            self._start_scan(recovered=True)
             return
         plan, self.last_sync, selection, review = data
         self._display_recovery(review)

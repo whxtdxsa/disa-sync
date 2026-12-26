@@ -106,7 +106,12 @@ class ScanSession:
 def answer_question(app, data, messagebox):
     session, title, text, options, result, ready = data
     try:
-        result.append(app._session is session and not session.stop.is_set()
-                      and messagebox.askyesno(title, text, **options))
+        if app._session is not session or session.stop.is_set():
+            result.append(False)
+        elif options.get("registration"):
+            from .gui import RegistrationDialog
+            result.append(RegistrationDialog(app.root, text).result)
+        else:
+            result.append(messagebox.askyesno(title, text, **options))
     finally:
         ready.set()

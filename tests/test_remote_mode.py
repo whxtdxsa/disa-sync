@@ -148,8 +148,8 @@ class RemoteModeTest(RemoteSpeedTest):
 
     def test_method_options_match_what_each_method_can_do(self) -> None:
         self.assertEqual(list(move_labels("fast")), ["smart", "full", "off"])
-        for method in ("remote", "accurate"):
-            self.assertEqual(list(move_labels(method)), ["smart", "off"])
+        self.assertEqual(list(move_labels("remote")), ["off", "smart"])
+        self.assertEqual(list(move_labels("accurate")), ["off", "smart", "full"])
         self.assertEqual(method_of("accurate", True), "accurate")
         self.assertEqual(method_of("fast", True), "remote")
         self.assertEqual(method_of("fast", False), "fast")

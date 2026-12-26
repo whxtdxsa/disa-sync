@@ -77,7 +77,9 @@ def remember(reg, root, catalog, confirm):
 
 def resolve(root, mgmt, target_id):
     path = pin_path(root)
-    if not path.is_file():
+    try:
+        path.stat()
+    except FileNotFoundError:
         return None
     pin = json.loads(path.read_text(encoding="utf8"))
     reg = TargetRegistration(**pin["registration"])
@@ -86,12 +88,90 @@ def resolve(root, mgmt, target_id):
     current = detect_device_identity(root)
     check_paths(reg, root, current)
     assert_safe(mgmt, reg.registration_file)
-    if not os.path.isfile(reg.registration_file) or load_registration_from_dir(reg.mgmt_dir) != reg:
-        raise TargetVerificationError("ipDISK의 기존 target.json이 없거나 변경되었습니다. 연결을 확인하세요.")
     share = share_name(root)
     if pin["share"] and pin["share"] != share:
         raise TargetVerificationError("기존 ipDISK 서버 또는 공유 경로를 확인할 수 없습니다.")
-    return BoundTarget(**asdict(reg), session_id=current.device_id, share=share)
+    bound = BoundTarget(**asdict(reg), session_id=current.device_id, share=share)
+    try:
+        os.lstat(reg.registration_file)
+    except FileNotFoundError:
+        if not os.path.isdir(root):
+            raise TargetVerificationError("ipDISK 대상 폴더에 접근할 수 없습니다.")
+        raise MissingRegistration(bound, pin) from None
+    if load_registration_from_dir(reg.mgmt_dir) != reg:
+        raise TargetVerificationError("ipDISK의 기존 target.json이 변경되었습니다. 연결을 확인하세요.")
+    return bound
+
+
+class MissingRegistration(TargetVerificationError):
+    def __init__(self, bound, pin):
+        super().__init__("ipDISK의 기존 target.json이 없습니다. 스캔에서 등록 복구를 진행하세요.")
+        self.bound = bound
+        self.pin = pin
+
+
+def recover_registration(missing, source, catalog, cache_path, action):
+    """Recheck the confirmed mount before creating any missing registration."""
+    import uuid
+    from .registry import validate_mgmt_root, register_target, _atomic_write_json
+    from .safe_fs import safe_makedirs, guard
+    from .cache import HashCache, default_cache_path
+    from .path_safety import validate_root_pair
+
+    if action not in ("restore", "new"):
+        raise ValueError("등록 복구가 취소되었습니다.")
+    old = TargetRegistration(**missing.pin["registration"])
+    root, base = old.target_root, os.path.dirname(old.mgmt_dir)
+    if os.path.basename(old.mgmt_dir) != old.target_id or old.target_id in ("", ".", ".."):
+        raise TargetVerificationError("등록 경로가 잘못되었습니다.")
+    validate_root_pair(source, root, cache_path=cache_path or default_cache_path())
+    catalog.ensure_outside(root)
+    entry = catalog.get_target(old.target_id)
+    if entry and (entry.device_id != old.device_id or norm(entry.target_root) != norm(root)
+                  or norm(entry.mgmt_dir) != norm(old.mgmt_dir)):
+        raise TargetVerificationError("PC 등록 정보가 일치하지 않습니다.")
+
+    def recheck():
+        try:
+            resolve(root, base, old.target_id)
+        except MissingRegistration as now:
+            if now.bound == missing.bound and now.pin == missing.pin:
+                return
+        raise TargetVerificationError("확인 중 연결 또는 등록이 변경되었습니다. 다시 스캔하세요.")
+
+    recheck()
+    assert_safe(os.path.dirname(base), base)
+    validate_mgmt_root(root, base, source)
+    recheck()
+    current = detect_device_identity(root)
+    previous = stable_identity(missing.bound, root, current)
+    if action == "new":
+        with HashCache(cache_path or default_cache_path()) as cache:
+            cache.invalidate_target(previous)
+            cache.invalidate_target(current)
+    recheck()
+    if action == "restore":
+        reg = old
+        for directory in (reg.temp_root, reg.archive_root):
+            safe_makedirs(base, directory)
+        with guard((base, reg.registration_file)):
+            recheck()
+            with open(reg.registration_file, "x", encoding="utf8") as out:
+                json.dump(asdict(reg), out, ensure_ascii=False, indent=2)
+                out.flush()
+                os.fsync(out.fileno())
+    else:
+        reg = register_target(root, approved=True, mgmt_root=base, source_root=source,
+                              target_id="tgt-" + uuid.uuid4().hex)
+        recheck()
+        if reg.device_id != current.device_id:
+            raise TargetVerificationError("등록 중 장치가 변경되었습니다.")
+    if load_registration_from_dir(reg.mgmt_dir) != reg or share_name(root) != missing.bound.share or detect_device_identity(root).device_id != current.device_id:
+        raise TargetVerificationError("복구 중 연결이 변경되었습니다. 다시 확인하세요.")
+    if action == "new":
+        _atomic_write_json(str(pin_path(root)), {"registration": asdict(reg), "share": missing.bound.share})
+    catalog.upsert_from_registration(reg)
+    return resolve(root, base, reg.target_id)
 
 
 def stable_identity(reg, root, current):

@@ -43,7 +43,7 @@ def build_plan(
     is_windows: Optional[bool] = None,
     progress_callback=None,
     cancel_event=None,
-    move_detection: str = "smart",
+    move_detection: Optional[str] = None,
     workers: int = DEFAULT_WORKERS,
     remote_mode: bool = False,
     registration=None,
@@ -58,6 +58,12 @@ def build_plan(
 
     if operation not in ("legacy", "changes", "overwrite", "mirror"):
         raise ValueError("잘못된 작업 방식")
+    if move_detection is None:
+        if operation == "legacy":
+            # Preserve implicit moves for existing Python API callers.
+            move_detection = "full" if mode == CompareMode.ACCURATE else "smart"
+        else:
+            move_detection = "off" if remote_mode or mode == CompareMode.ACCURATE else "smart"
     if operation in ("changes", "overwrite"):
         move_detection = "off"
     remote_mode = remote_mode and mode == CompareMode.FAST  # 정밀 비교가 우선

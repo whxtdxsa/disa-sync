@@ -30,7 +30,7 @@ class Reconnect(unittest.TestCase):
         self.id = detect_device_identity(self.root)
         self.session = "first"
         def detect(path):
-            if Path(path) == self.dst:
+            if Path(path) in (self.dst, self.file.parent.parent):
                 return replace(self.id, device_id=self.session, volume_guid=self.session, volume_serial="new")
             return detect_device_identity(path)
         for module in ("ipdisk","registry","storage"):
@@ -74,6 +74,57 @@ class Reconnect(unittest.TestCase):
         self.session="other"
         with self.assertRaises(registry.TargetVerificationError):
             registry.verify_target_identity(reg,self.root)
+
+    def missing(self):
+        import shutil
+        self.pin()
+        shutil.rmtree(self.file.parent.parent)
+        with self.assertRaises(ipdisk.MissingRegistration) as error:
+            registry.find_target_registration(self.root)
+        return error.exception
+
+    def recover(self, missing, action):
+        return ipdisk.recover_registration(missing, str(self.src), self.catalog, self.db, action)
+
+    def test_restore_missing_registration(self):
+        missing = self.missing()
+        base._write(self.dst/"user", b"keep")
+        restored = self.recover(missing, "restore")
+        self.assertEqual(restored.target_id, self.reg.target_id)
+        self.assertEqual(registry.load_registration_from_dir(restored.mgmt_dir), self.reg)
+        self.assertTrue(Path(restored.archive_root).is_dir())
+        self.assertEqual((self.dst/"user").read_bytes(), b"keep")
+
+    def test_restore_keeps_remote_records(self):
+        self.pin()
+        base._write(self.src/"same", b"123")
+        base._write(self.dst/"same", b"123")
+        self.plan(remote_mode=True, operation="changes")
+        self.file.unlink()
+        with self.assertRaises(ipdisk.MissingRegistration) as error:
+            registry.find_target_registration(self.root)
+        self.recover(error.exception, "restore")
+        plan = self.plan(remote_mode=True, operation="changes")
+        self.assertEqual(plan.timing.record_hits, 1)
+        self.assertEqual(plan.timing.files_hashed, 0)
+
+    def test_new_after_missing(self):
+        new = self.recover(self.missing(), "new")
+        self.assertNotEqual(new.target_id, self.reg.target_id)
+        self.assertEqual(registry.find_target_registration(self.root), new)
+
+    def test_recheck_missing(self):
+        missing = self.missing()
+        self.share.return_value = "changed"
+        with self.assertRaises(registry.TargetVerificationError):
+            self.recover(missing, "restore")
+        self.assertFalse(self.file.exists())
+        self.share.return_value = "nas/share"
+        self.file.parent.mkdir(parents=True)
+        self.file.write_bytes(self.original)
+        with self.assertRaises(registry.TargetVerificationError):
+            self.recover(missing, "new")
+        self.assertEqual(self.file.read_bytes(), self.original)
 
     def test_changed_share_or_registration(self):
         self.pin()

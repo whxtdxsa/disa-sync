@@ -61,10 +61,53 @@ class ScanUI(unittest.TestCase):
     def test_warning_and_cancel(self):
         self.app.var_target.set("Z:/example")
         self.app.var_method.set("accurate")
-        self.boxes.askyesnocancel.return_value=None
-        self.app._start_scan()
-        self.boxes.askyesnocancel.assert_called_once()
+        with patch("disa_sync.gui.ScanMethodDialog") as dialog:
+            dialog.return_value.result = None
+            self.app._start_scan()
+            dialog.assert_called_once()
         self.assertFalse(self.app._worker_running)
+        self.assertEqual(self.app.var_method.get(), "accurate")
+
+    def test_scan_method_buttons(self):
+        from disa_sync.gui import ScanMethodDialog
+        def click(label):
+            dialog = next(w for w in self.root.winfo_children() if isinstance(w, ScanMethodDialog))
+            if label:
+                next(w for w in dialog.first.master.winfo_children()
+                     if isinstance(w, tk.ttk.Button) and w["text"] == label).invoke()
+            else:
+                dialog.cancel()
+
+        for label, expected in (("정밀 비교 계속", "accurate"), ("원격 비교로 전환", "remote"),
+                                ("취소", None), (None, None)):
+            self.root.after(80, click, label)
+            self.assertEqual(ScanMethodDialog(self.root, "정밀 비교 확인").result, expected)
+
+    def test_registration_rescan(self):
+        from disa_sync import ipdisk, registry
+        from pathlib import Path
+        root = str(self.dst)
+        reg = registry.register_target(root, approved=True)
+        self.enterContext(patch.object(ipdisk, "pin_path", return_value=self.tmp / "pin.json"))
+        ipdisk.remember(reg, root, self.app.target_catalog, lambda *_: True)
+        file = Path(reg.registration_file)
+        file.unlink()
+        self.app.var_method.set("remote")
+        self.app._apply_method()
+        self.app.cmb_move.current(1)
+        self.app._on_move_selected()
+        with patch("disa_sync.gui.RegistrationDialog") as dialog:
+            for action in (None, "restore"):
+                dialog.return_value.result = action
+                self.app._start_scan()
+                deadline = time.monotonic() + 5
+                while self.app._worker_running and time.monotonic() < deadline:
+                    self.pump(.05)
+                self.assertFalse(self.app._worker_running)
+                self.assertEqual(file.exists(), bool(action), self.boxes.mock_calls)
+        self.assertEqual(self.app._move_key, "smart")
+        self.assertEqual(self.app.var_method.get(), "remote")
+        self.assertIsNotNone(self.app._current_plan, self.boxes.mock_calls)
 
     def test_counts(self):
         base._write(self.src/"folder"/"file",b"abc")

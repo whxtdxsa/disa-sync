@@ -85,8 +85,6 @@ def compare_scans(
     )
     if move_detection not in MOVE_DETECTION_MODES:
         raise ValueError(f"알 수 없는 이동 찾기 방식: {move_detection}")
-    if mode == CompareMode.ACCURATE and move_detection == "smart":
-        move_detection = "full"
     if remote and move_detection == "full":
         move_detection = "smart"  # 원격은 대상을 읽지 않으므로 full 이 따로 없다
 
@@ -232,7 +230,7 @@ def compare_scans(
 
     # 2a) 이름·크기·수정일이 모두 같은 유일한 쌍은 읽지 않고 이동 후보로 제안한다.
     #     실행 직전에 양쪽을 다시 해시하므로 내용이 다르면 이동하지 않는다.
-    if move_detection == "smart":
+    if mode != CompareMode.ACCURATE and move_detection == "smart":
         src_by_key: dict[tuple[str, int], list[str]] = defaultdict(list)
         dst_by_key: dict[tuple[str, int], list[str]] = defaultdict(list)
         for rel in source_only_files:
@@ -267,19 +265,18 @@ def compare_scans(
 
     src_only_by_size: dict[int, list[FileMetadata]] = defaultdict(list)
     dst_only_by_size: dict[int, list[FileMetadata]] = defaultdict(list)
-    for rel in source_only_files:
-        if rel not in matched_src_only:
-            meta = source_scan.files[rel]
-            src_only_by_size[meta.size].append(meta)
-    for rel in target_only_files:
-        if rel not in matched_dst_only:
-            meta = target_scan.files[rel]
-            dst_only_by_size[meta.size].append(meta)
+    if move_detection != "off":
+        for rel in source_only_files:
+            if rel not in matched_src_only:
+                meta = source_scan.files[rel]
+                src_only_by_size[meta.size].append(meta)
+        for rel in target_only_files:
+            if rel not in matched_dst_only:
+                meta = target_scan.files[rel]
+                dst_only_by_size[meta.size].append(meta)
 
     candidate_sizes = sorted(set(src_only_by_size) & set(dst_only_by_size))
-    if move_detection == "off":
-        candidate_sizes = []
-    elif remote:
+    if remote:
         # 대상을 읽지 않고 해시를 아는 파일만 이동 후보로 삼는다.
         for size in candidate_sizes:
             dst_only_by_size[size] = [
@@ -305,10 +302,16 @@ def compare_scans(
             src_only_by_size[size] = [m for m in sources if m.rel_path in keep_src]
             dst_only_by_size[size] = [m for m in targets if m.rel_path in keep_dst]
         candidate_sizes = [s for s in candidate_sizes if src_only_by_size[s] and dst_only_by_size[s]]
-    hasher.prefetch(
-        [("source", m) for s in candidate_sizes for m in src_only_by_size[s]]
-        + [("target", m) for s in candidate_sizes for m in dst_only_by_size[s]]
-    )
+    # Queue both drives from the start, including for large rename batches.
+    from itertools import zip_longest
+    sources = (m for size in candidate_sizes for m in src_only_by_size[size])
+    targets = (m for size in candidate_sizes for m in dst_only_by_size[size])
+    hasher.prefetch([
+        (side, meta)
+        for src, dst in zip_longest(sources, targets)
+        for side, meta in (("source", src), ("target", dst))
+        if meta is not None
+    ])
     for size in candidate_sizes:
         if progress:
             progress.emit("MOVE 후보 비교", str(size))
