@@ -10,3 +10,13 @@ release/
 *.db
 .env
 /packaging-work/
+
+# Local profiles, device registrations and sync history
+.DisaSync/
+profiles.json
+targets.json
+target.json
+logs/
+ipdisk/
+*.sqlite3-*
+*.db-*
