@@ -73,7 +73,8 @@ class ProfileStore:
                 return prof
         return None
 
-    def save_profile(self, profile: SyncProfile) -> None:
+    def save_profile(self, profile: SyncProfile, *, original_name: Optional[str] = None,
+                     create_only: bool = False) -> None:
         if not profile.name.strip():
             raise ValueError("프로필 이름은 비워둘 수 없습니다.")
         if profile.compare_mode not in (CompareMode.FAST.value, CompareMode.ACCURATE.value):
@@ -83,7 +84,15 @@ class ProfileStore:
 
         self.ensure_outside(profile.source_root, profile.target_root)
 
-        existing = [p for p in self.list_profiles() if p.name != profile.name]
+        profiles = self.list_profiles()
+        if original_name is not None and not any(p.name == original_name for p in profiles):
+            raise ValueError("수정할 프로필을 찾을 수 없습니다. 목록을 다시 확인하세요.")
+        if create_only or original_name is not None:
+            if any(p.name != original_name and p.name.casefold() == profile.name.casefold()
+                   for p in profiles):
+                raise ValueError("이미 사용 중인 프로필 이름입니다. 다른 이름을 입력하세요.")
+        replaced = profile.name if original_name is None else original_name
+        existing = [p for p in profiles if p.name != replaced]
         existing.append(profile)
         existing.sort(key=lambda p: p.name.casefold())
         self._atomic_write([asdict(p) for p in existing])

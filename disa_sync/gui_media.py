@@ -4,7 +4,7 @@ from pathlib import Path
 from contextlib import closing
 import threading
 import tkinter as tk
-from tkinter import ttk, messagebox
+from tkinter import ttk, messagebox, simpledialog
 from . import adb, collect_media
 from .cache import default_cache_path
 from .gui_logic import parse_exclusions
@@ -19,10 +19,10 @@ class MediaControls:
             return b
         profiles = bar()
         ttk.Label(profiles, text="수집 프로필").pack(side="left")
-        self.media_profile = ttk.Combobox(profiles, width=26)
+        self.media_profile = ttk.Combobox(profiles, width=26, state="readonly")
         self.media_profile.pack(side="left", padx=6)
         self.media_profile.bind("<<ComboboxSelected>>", lambda event:self._media_profile("load"))
-        for label, action in (("저장","save"),("삭제","delete")):
+        for label, action in (("새로 저장","new"),("수정","edit"),("삭제","delete")):
             ttk.Button(profiles, text=label, command=lambda a=action:self._media_profile(a)).pack(side="left")
         self._media_profile("list")
         top = bar()
@@ -77,6 +77,19 @@ class MediaControls:
         path = Path(str(self.profile_store.path) + ".media.sqlite3")
         if action == "list" and not path.exists():
             return
+        original = name if action == "edit" else None
+        if action == "edit" and not original:
+            messagebox.showinfo("수집 프로필 수정", "먼저 수정할 수집 프로필을 선택하세요.")
+            return
+        if action in ("new", "edit"):
+            value = simpledialog.askstring(
+                "수집 프로필 수정" if original else "새 수집 프로필 저장",
+                f"‘{original}’에 현재 수집 설정을 저장합니다.\n이름도 변경할 수 있습니다." if original else "새 수집 프로필 이름을 입력하세요.",
+                initialvalue=original or "", parent=self.root)
+            if value is None:
+                return
+            name = value.strip()
+            action = "save"
         if action != "list" and not name:
             messagebox.showwarning("수집 프로필","이름을 입력하거나 목록에서 선택하세요.")
             return
@@ -91,9 +104,19 @@ class MediaControls:
                               self.media_excl_dirs.get(), self.media_excl_exts.get()]
                     if not all(config[:3]):
                         raise ValueError("수집 폴더, 파일 종류, 저장 위치를 지정하세요.")
-                    if row and not messagebox.askyesno("수집 프로필",f"{name} 설정을 덮어쓸까요?"):
-                        return
-                    db.execute("INSERT OR REPLACE INTO profiles VALUES(?,?)",(name,json.dumps(config)))
+                    db.execute("BEGIN IMMEDIATE")
+                    if any(n != original and n.casefold() == name.casefold()
+                           for n, in db.execute("SELECT name FROM profiles")):
+                        raise ValueError("이미 사용 중인 수집 프로필 이름입니다.")
+                    if original:
+                        changed = db.execute("UPDATE profiles SET name=?, settings=? WHERE name=?",
+                                             (name, json.dumps(config), original))
+                        if not changed.rowcount:
+                            raise ValueError("수정할 수집 프로필을 찾을 수 없습니다.")
+                    else:
+                        db.execute("INSERT INTO profiles VALUES(?,?)", (name, json.dumps(config)))
+                    db.commit()
+                    self.media_profile.set(name)
                     self.media_status.set(f"{name} 저장 완료")
                 elif action in ("load","delete"):
                     if not row:

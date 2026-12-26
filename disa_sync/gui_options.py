@@ -23,7 +23,8 @@ class SyncOptions:
         self.cmb_profile.pack(side=tk.LEFT, padx=6)
         self.cmb_profile.bind("<<ComboboxSelected>>", lambda _e: self._load_selected_profile())
 
-        ttk.Button(prof_frame, text="저장", command=self._save_current_profile).pack(side=tk.LEFT, padx=2)
+        ttk.Button(prof_frame, text="새로 저장", command=self._save_current_profile).pack(side=tk.LEFT, padx=2)
+        ttk.Button(prof_frame, text="수정", command=lambda: self._save_current_profile(edit=True)).pack(side=tk.LEFT, padx=2)
         ttk.Button(prof_frame, text="삭제", command=self._delete_selected_profile).pack(side=tk.LEFT, padx=2)
 
         # Paths & options frame
@@ -40,10 +41,9 @@ class SyncOptions:
         ttk.Button(cfg_frame, text="찾아보기", command=lambda: self._browse_dir(self.var_target)).grid(row=1, column=2, pady=2)
         ttk.Button(cfg_frame, text="휴대폰 연결", command=self._connect_phone_ui).grid(row=1, column=3, padx=(4, 0), pady=2)
 
-        ttk.Label(cfg_frame, text="관리 영역(선택):").grid(row=2, column=0, sticky=tk.W, pady=2)
-        ttk.Entry(cfg_frame, textvariable=self.var_mgmt_root).grid(row=2, column=1, sticky=tk.EW, padx=6, pady=2)
+        ttk.Label(cfg_frame, text="작업 방식:").grid(row=2, column=0, sticky=tk.W, pady=2)
         ttk.Combobox(cfg_frame, values=list(OPERATIONS), state="readonly", width=17,
-                     textvariable=self.var_operation).grid(row=2, column=2, columnspan=2)
+                     textvariable=self.var_operation).grid(row=2, column=1, sticky=tk.W, padx=6, pady=2)
         ttk.Button(prof_frame, text="작업 이력", command=self._open_history).pack(side="right")
 
         method = ttk.Frame(cfg_frame)
@@ -74,7 +74,7 @@ class SyncOptions:
         ttk.Entry(opts, textvariable=self.var_excl_exts, width=14).pack(side=tk.LEFT, padx=(4, 10))
         self.advanced_button = ttk.Button(opts, text="고급 설정", command=self._show_advanced)
         self.advanced_button.pack(side="right")
-        for setting in (self.fast_transfer, self.var_media, self.var_method, self.rate, self.var_tolerance):
+        for setting in (self.fast_transfer, self.var_media, self.var_method, self.rate, self.var_tolerance, self.var_mgmt_root):
             setting.trace_add("write", self._refresh_advanced_label)
         self._apply_method()
 
@@ -165,6 +165,14 @@ class SyncOptions:
             text="원격 모드에서 전송한 파일을 다시 읽어 확인하는 단계 생략 (기본 꺼짐)")
         self.skip_verify.pack(anchor="w")
         ttk.Label(body,text="속도는 빨라지지만 NAS에 저장된 내용이 원본과 같은지 확인할 수 없습니다.").pack(anchor="w")
+        ttk.Separator(body).pack(fill="x", pady=10)
+        location = ttk.Frame(body)
+        location.pack(fill="x", pady=5)
+        ttk.Label(location, text="관리 영역 (선택)").pack(side="left")
+        ttk.Entry(location, textvariable=self.var_mgmt_root, width=40).pack(
+            side="left", fill="x", expand=True, padx=8)
+        ttk.Button(location, text="찾아보기", command=lambda: self._browse_dir(self.var_mgmt_root)).pack(side="right")
+        ttk.Label(body, text="비워 두면 대상 폴더의 상위 폴더에 .DisaSync를 사용합니다.").pack(anchor="w")
         ttk.Button(body,text="닫기",command=win.withdraw).pack(anchor="e",pady=(12,0))
 
     def _refresh_advanced_label(self, *_):
@@ -174,7 +182,7 @@ class SyncOptions:
             note = " · 검증 생략"
         elif method == "fast" and self.var_media.get():
             note = " · 미디어 크기만"
-        elif self.rate.get() != "0" or self.var_tolerance.get():
+        elif self.rate.get() != "0" or self.var_tolerance.get() or self.var_mgmt_root.get().strip():
             note = " · 사용자 지정"
         self.advanced_button.configure(text="고급 설정" + note)
 
@@ -268,9 +276,16 @@ class SyncOptions:
         self.var_threshold.set(str(prof.mass_change_threshold))
         self.var_status.set(f"프로필 불러옴: {name}")
 
-    def _save_current_profile(self) -> None:
-        name = simpledialog.askstring("프로필 저장", "프로필 이름을 입력하세요:", initialvalue=self.var_profile.get() or "")
-        if not name or not name.strip():
+    def _save_current_profile(self, *, edit=False) -> None:
+        original = self.var_profile.get().strip() if edit else None
+        if edit and not original:
+            messagebox.showinfo("프로필 수정", "먼저 수정할 프로필을 선택하세요.")
+            return
+        prompt = (f"‘{original}’에 현재 화면의 설정을 저장합니다.\n이름도 변경할 수 있습니다."
+                  if edit else "새 프로필 이름을 입력하세요.")
+        name = simpledialog.askstring("프로필 수정" if edit else "새 프로필 저장",
+                                      prompt, initialvalue=original or "", parent=self.root)
+        if name is None:
             return
         try:
             exclusions = self._exclusions()
@@ -291,7 +306,7 @@ class SyncOptions:
                 mtime_tolerance_override_ns=self._parse_tolerance_ns(),
                 mass_change_threshold=self._parse_threshold(),
             )
-            self.profile_store.save_profile(prof)
+            self.profile_store.save_profile(prof, original_name=original, create_only=not edit)
             self._refresh_profile_list()
             self.var_profile.set(prof.name)
             self.var_status.set(f"프로필 저장 완료: {prof.name}")
